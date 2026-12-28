@@ -106,6 +106,27 @@ const splitPatchByPath = (rawPatch) => {
 };
 
 /**
+ * Group a diff by file. A type change is one file with two patches: a deletion and an addition.
+ * @param {string} rawPatch
+ * @returns {Map<string, {oldPath?: string; patch: string}>}
+ */
+const splitFilePatches = (rawPatch) => {
+  const files = new Map();
+  for (const patch of rawPatch.split(/(?<=^|\n)(?=diff --git )/)) {
+    if (!patch.startsWith('diff --git ')) {
+      continue;
+    }
+    const path = getPatchPath(patch);
+    const oldPath = patch.split('\n@@', 1)[0].match(/\n(?:rename|copy) from ([^\n]+)/)?.[1];
+    files.set(path, {
+      ...(oldPath ? { oldPath: unquoteGitPath(oldPath) } : {}),
+      patch: (files.get(path)?.patch ?? '') + patch,
+    });
+  }
+  return files;
+};
+
+/**
  * @param {string} repoRoot
  * @param {WorkingTreeSectionKind} kind
  * @param {{showWhitespace?: boolean}} [options]
@@ -409,4 +430,5 @@ module.exports = {
   readGitIdentity,
   readRepositoryChangeSignature,
   readWorkingTreeState,
+  splitFilePatches,
 };

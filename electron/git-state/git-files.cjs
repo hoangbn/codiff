@@ -20,9 +20,9 @@ const {
 const readTreeEntries = async (repoRoot, ref, paths, env) => {
   /** @type {Map<string, {object: string; type: string}>} */
   const entries = new Map();
-  const uniquePaths = [...new Set(paths)];
+  const uniquePaths = new Set(paths);
 
-  for (const pathChunk of batchForCommandLine(uniquePaths, (path) => [path])) {
+  for (const pathChunk of batchForCommandLine([...uniquePaths], (path) => [path])) {
     const raw = await git(
       repoRoot,
       ['ls-tree', '-rz', ref, '--', ...pathChunk.map((path) => `:(literal)${path}`)],
@@ -40,7 +40,8 @@ const readTreeEntries = async (repoRoot, ref, paths, env) => {
 
       const [mode, type, object] = record.slice(0, tabIndex).split(' ');
       const path = record.slice(tabIndex + 1);
-      if (mode && type && object) {
+      // A path also matches everything beneath it.
+      if (mode && type && object && uniquePaths.has(path)) {
         entries.set(path, { object, type });
       }
     }

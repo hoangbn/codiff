@@ -171,27 +171,33 @@ const captureRepositoryContent = async (state, directory) => {
   const imported = new Map();
   /** @param {string} repo @param {ReadonlyArray<string>} args @param {NodeJS.ProcessEnv} [sourceEnv] */
   const listPaths = async (repo, args, sourceEnv) => {
-    let raw = '';
+    /** @type {Array<string>} */
+    const records = [];
     for (const batch of batchForCommandLine(paths, (path) => [path])) {
-      raw += await git(repo, [...args, '--', ...batch.map((path) => `:(literal)${path}`)], {
+      const raw = await git(repo, [...args, '--', ...batch.map((path) => `:(literal)${path}`)], {
         env: sourceEnv,
       });
+      // A path also matches everything beneath it, which other batches may ask for.
+      const asked = new Set(batch);
+      records.push(
+        ...raw.split('\0').filter((record) => asked.has(record.slice(record.indexOf('\t') + 1))),
+      );
     }
-    return raw;
+    return records;
   };
   const oversized = new Set();
   /** @type {Map<string, import('../../core/types.ts').DiffImageContentResult>} */
   const unavailableImages = new Map();
-  /** @param {string} repo @param {string} raw @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
-  const importEntries = async (repo, raw, tree, sourceEnv) => {
+  /** @param {string} repo @param {ReadonlyArray<string>} entries @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
+  const importEntries = async (repo, entries, tree, sourceEnv) => {
     const records = [];
-    for (const record of raw.split('\0').filter(Boolean)) {
+    for (const record of entries) {
       const tab = record.indexOf('\t');
       const path = record.slice(tab + 1);
       const [mode, second, third] = record.slice(0, tab).split(' ');
       const object = tree ? third : second;
       const stage = tree ? '0' : third;
-      if (!paths.includes(path) || (tree ? second !== 'blob' : mode === '160000')) continue;
+      if (tree ? second !== 'blob' : mode === '160000') continue;
       const size = Number((await git(repo, ['cat-file', '-s', object], { env: sourceEnv })).trim());
       if (size > IMAGE_FILE_LIMIT) {
         oversized.add(path);
@@ -221,8 +227,8 @@ const captureRepositoryContent = async (state, directory) => {
   };
   /** @param {string} repo @param {string} ref @param {NodeJS.ProcessEnv} [sourceEnv] */
   const retainTree = async (repo, ref, sourceEnv) => {
-    const raw = await listPaths(repo, ['ls-tree', '-rz', ref], sourceEnv);
-    await writeIndex(await importEntries(repo, raw, true, sourceEnv));
+    const entries = await listPaths(repo, ['ls-tree', '-rz', ref], sourceEnv);
+    await writeIndex(await importEntries(repo, entries, true, sourceEnv));
     return (await git(worktree, ['write-tree'], { env })).trim();
   };
   const source = state.source;

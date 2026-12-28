@@ -12,6 +12,7 @@ const {
   validateRepositoryPath,
 } = require('./common.cjs');
 const { createEmptyFileContent, readGitFiles } = require('./git-files.cjs');
+const { splitFilePatches } = require('./working-tree.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').ChangedFile} ChangedFile
@@ -58,6 +59,10 @@ const createComparisonPatchArgs = (newRef, oldRef, items, options) => [
   '--patch',
   '--no-ext-diff',
   '--find-renames',
+  // Override settings that change how Git prints paths, so each patch names its file.
+  '--submodule=short',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
   ...getWhitespaceDiffArgs(options),
   ...(oldRef ? [oldRef] : []),
   newRef,
@@ -66,24 +71,31 @@ const createComparisonPatchArgs = (newRef, oldRef, items, options) => [
 ];
 
 /**
+ * Read patches with the file each belongs to. A Git path also matches everything
+ * beneath it, so a file replaced by a directory brings patches nobody asked for.
+ *
+ * @param {string} repoRoot
+ * @param {string} newRef
+ * @param {string | undefined} oldRef
+ * @param {ReadonlyArray<Pick<StatusItem, 'oldPath' | 'path'>>} items
+ * @param {ComparisonOptions} options
+ */
+const readFilePatches = async (repoRoot, newRef, oldRef, items, options) =>
+  splitFilePatches(
+    await gitPatch(repoRoot, createComparisonPatchArgs(newRef, oldRef, items, options), {
+      env: options.env,
+    }),
+  );
+
+/**
  * @param {string} repoRoot
  * @param {string} newRef
  * @param {string | undefined} oldRef
  * @param {Pick<StatusItem, 'oldPath' | 'path'>} item
  * @param {ComparisonOptions} options
  */
-const readComparisonPatch = (repoRoot, newRef, oldRef, item, options) =>
-  gitPatch(repoRoot, createComparisonPatchArgs(newRef, oldRef, [item], options), {
-    env: options.env,
-  });
-
-/** @param {string} patch */
-const splitCommitPatch = (patch) =>
-  patch
-    .split(/(?=^diff --git )/m)
-    .map((part) => part.trimEnd())
-    .filter((part) => part.startsWith('diff --git '))
-    .map((part) => `${part}\n`);
+const readComparisonPatch = async (repoRoot, newRef, oldRef, item, options) =>
+  (await readFilePatches(repoRoot, newRef, oldRef, [item], options)).get(item.path)?.patch ?? '';
 
 /**
  * @param {string} repoRoot
@@ -96,30 +108,22 @@ const readComparisonPatches = async (repoRoot, newRef, oldRef, items, options) =
   /** @type {Map<string, string>} */
   const patches = new Map();
 
-  for (const itemChunk of batchForCommandLine(items, (item) =>
+  for (const batch of batchForCommandLine(items, (item) =>
     item.oldPath ? [item.oldPath, item.path] : [item.path],
   )) {
-    const patch = await gitPatch(
-      repoRoot,
-      createComparisonPatchArgs(newRef, oldRef, itemChunk, options),
-      { env: options.env },
+    const found = await readFilePatches(repoRoot, newRef, oldRef, batch, options);
+    await Promise.all(
+      batch.map(async (item) => {
+        const file = found.get(item.path);
+        patches.set(
+          item.path,
+          // Git can pair renames differently when it sees only part of the files.
+          file && file.oldPath === item.oldPath
+            ? file.patch
+            : await readComparisonPatch(repoRoot, newRef, oldRef, item, options),
+        );
+      }),
     );
-    const patchChunks = splitCommitPatch(patch);
-
-    if (patchChunks.length === itemChunk.length) {
-      for (let index = 0; index < itemChunk.length; index += 1) {
-        patches.set(itemChunk[index].path, patchChunks[index]);
-      }
-    } else {
-      await Promise.all(
-        itemChunk.map(async (item) => {
-          patches.set(
-            item.path,
-            await readComparisonPatch(repoRoot, newRef, oldRef, item, options),
-          );
-        }),
-      );
-    }
   }
 
   return patches;
