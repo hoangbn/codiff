@@ -1,7 +1,7 @@
+import { createHash } from 'node:crypto';
 import { rm, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vite-plus/test';
 import {
   commitAll,
@@ -185,51 +185,72 @@ test.skipIf(process.platform === 'win32')(
   },
 );
 
-test('combined branch comments and viewed marks stay apart from the terminal and survive commits', async () => {
+test('app drafts and viewed marks survive commits that leave the file alone, apart from the terminal', async () => {
   await using config = await createTemporaryDirectory('codiff-combined-state-');
   using _environment = createTemporaryEnvironment({ CODIFF_CONFIG_DIR: config.path });
-  await withBranch(async ({ read, repo }) => {
-    const state = await read();
-    const scope = draftScope(state);
-    // The digest the terminal writes in `crates/codiff/src/tui/drafts.rs`.
-    const { createHash } = await import('node:crypto');
-    const hash = createHash('sha256');
-    const source = state.source as { ref: string };
-    for (const part of ['draft-v1', state.root, 'branch-working-tree', 'feature', source.ref]) {
-      const length = Buffer.alloc(8);
-      length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
-      hash.update(length).update(part);
-    }
-    const terminalScope = hash.digest('hex');
-    const terminalDraft = {
-      body: 'from the terminal',
-      filePath: 'value.txt',
-      id: 'terminal',
-      lineNumber: 1,
-      sectionId: 'value.txt:unstaged',
-      side: 'additions',
-    };
-    changeDraft(terminalScope, 'terminal', null, terminalDraft);
-    expect(scope).not.toBe(terminalScope);
-    expect(readDrafts(scope)).toEqual([]);
-    expect(readDrafts(terminalScope).map(({ id }) => id)).toEqual(['terminal']);
-
-    const [file] = withReviewProgress(state).files as Array<
-      ChangedFile & { reviewFingerprint: string }
-    >;
-    const id = `${file.sections[0].hunkScopes![0]}:h1`;
+  type SharedFile = ChangedFile & {
+    reviewFingerprint: string;
+    sharedViewedHunks?: ReadonlyArray<string>;
+  };
+  const getValueFile = (state: RepositoryState) =>
+    withReviewProgress(state).files.find(({ path }) => path === 'value.txt') as SharedFile;
+  const markViewed = (state: RepositoryState, id: string) => {
+    const file = getValueFile(state);
     saveReviewProgress({
       fingerprint: file.reviewFingerprint,
       hunks: [{ changed: true, id, viewed: true }],
       path: file.path,
       root: state.root,
     });
-    await writeRepoFile(repo, 'later.txt', 'later\n');
-    await commitAll(repo, 'later');
-    const next = withReviewProgress(await read()).files.find(({ path }) => path === 'value.txt');
-    expect(next).toMatchObject({ sharedViewedHunks: [id] });
-    const db = new DatabaseSync(join(config.path, 'review-state.sqlite'));
-    expect(db.prepare('SELECT count(*) AS total FROM drafts').get()).toMatchObject({ total: 1 });
-    db.close();
+  };
+  await withBranch(async ({ read, repo }) => {
+    const state = await read();
+    const source = state.source as { baseRef: string; headRef: string; ref: string };
+    const [section] = state.files[0].sections;
+    // The terminal shows a committed file in the section of its commit.
+    const readTerminal = () => readRepositoryState(repo, { ref: source.ref, type: 'branch' });
+    const terminalState = await readTerminal();
+    const [terminalSection] = terminalState.files[0].sections;
+    expect(terminalSection.id).toBe(`value.txt:${source.headRef}`);
+    // The scope the terminal writes in `crates/codiff/src/tui/drafts.rs`.
+    const hash = createHash('sha256');
+    for (const part of ['draft-v1', state.root, 'branch-working-tree', 'feature', source.ref]) {
+      const length = Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(Buffer.byteLength(part)));
+      hash.update(length).update(part);
+    }
+    const terminalScope = hash.digest('hex');
+    const createDraft = (id: string, sectionId: string) => ({
+      body: `from the ${id}`,
+      filePath: 'value.txt',
+      id,
+      lineNumber: 1,
+      sectionId,
+      side: 'additions',
+    });
+    const appDraft = createDraft('app', section.id);
+    const terminalDraft = createDraft('terminal', terminalSection.id);
+    expect(changeDraft(draftScope(state), 'app', null, appDraft)).toBe(true);
+    expect(changeDraft(terminalScope, 'terminal', null, terminalDraft)).toBe(true);
+
+    const appHunk = `${section.hunkScopes![0]}:h1`;
+    const terminalHunk = `${terminalSection.id}:h1`;
+    markViewed(terminalState, terminalHunk);
+    expect(getValueFile(state).sharedViewedHunks).toBeUndefined();
+    markViewed(state, appHunk);
+    expect(getValueFile(terminalState).sharedViewedHunks).toEqual([terminalHunk]);
+
+    for (const path of ['later.txt', 'latest.txt']) {
+      await writeRepoFile(repo, path, `${path}\n`);
+      await commitAll(repo, path);
+      const next = await read();
+      expect((next.source as { headRef: string }).headRef).not.toBe(source.headRef);
+      const file = getValueFile(next);
+      expect(file.sharedViewedHunks).toEqual([appHunk]);
+      expect(readDrafts(draftScope(next))).toEqual([appDraft]);
+      expect(file.sections.map(({ id }) => id)).toContain(appDraft.sectionId);
+      expect(readDrafts(terminalScope)).toEqual([terminalDraft]);
+      expect(getValueFile(terminalState).sharedViewedHunks).toEqual([terminalHunk]);
+    }
   });
 });
