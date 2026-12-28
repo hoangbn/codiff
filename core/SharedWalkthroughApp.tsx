@@ -7,7 +7,15 @@ import { PathIcon } from '@phosphor-icons/react/Path';
 import { TreeStructureIcon as TreeStructure } from '@phosphor-icons/react/TreeStructure';
 import type { SearchPanelState } from '@pierre/diffs';
 import { Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { countHumanComments } from './app/components/BotComments.tsx';
 import { CommandBar } from './app/components/CommandBar.tsx';
 import { DiffSummaryFooter } from './app/components/DiffSummaryFooter.tsx';
@@ -954,6 +962,32 @@ export function ReviewSurface({
     generalCommentEditSubmitting,
     updateGeneralDiscussion,
   ]);
+  // Fork: loading another comparison replaces the diff. If the load fails, the same snapshot
+  // comes back, so return to where the reader was.
+  const leftReading = useRef<{
+    anchor: ReviewScrollTarget['anchor'];
+    snapshot: SharedWalkthroughSnapshot;
+  } | null>(null);
+  const rememberReading = useCallback(
+    (anchor: ReviewScrollTarget['anchor']) => {
+      leftReading.current = anchor ? { anchor, snapshot } : null;
+    },
+    [snapshot],
+  );
+  useLayoutEffect(() => {
+    const left = leftReading.current;
+    if (comparisonLoading || !left) {
+      return;
+    }
+    leftReading.current = null;
+    if (left.snapshot === snapshot) {
+      setTreeScrollTarget((current) => ({
+        anchor: left.anchor,
+        behavior: 'instant',
+        request: (current?.request ?? 0) + 1,
+      }));
+    }
+  }, [comparisonLoading, snapshot]);
   const activateTreePath = useCallback(
     (path: string, behavior: 'instant' | 'smooth' = 'smooth') => {
       setSelectedPath(path);
@@ -1601,6 +1635,7 @@ export function ReviewSurface({
               {...commonReviewProps}
               allowViewedToggle
               files={visibleFiles}
+              onLeave={rememberReading}
               onSelectPathFromScroll={updateSelectedPathFromScroll}
               scrollTarget={treeScrollTarget}
               selectedPath={visibleSelectedPath}

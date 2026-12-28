@@ -2647,6 +2647,7 @@ export function ReviewCodeView({
   onCreateComment,
   onDeleteComment,
   onFindDefinitions,
+  onLeave,
   onLoadImageContent,
   onLoadSection,
   onLoadSectionContents,
@@ -2717,6 +2718,7 @@ export function ReviewCodeView({
   onCreateComment: (comment: Omit<ReviewComment, 'body' | 'id'>) => void;
   onDeleteComment: (commentId: string) => void;
   onFindDefinitions?: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
+  onLeave?: (anchor: ReviewScrollTarget['anchor']) => void;
   onLoadImageContent?: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => void;
   onLoadSectionContents?: (file: ChangedFile, section: DiffSection) => Promise<FileDiffLoadedFiles>;
@@ -2755,6 +2757,14 @@ export function ReviewCodeView({
   const highlighterOptions = configuredHighlighterOptions ?? workerHighlighterOptions;
   const codeViewRef = useRef<CodeViewHandle<ReviewAnnotationMetadata, undefined>>(null);
   useImperativeHandle(captureAnchorRef, () => () => codeViewRef.current?.captureScrollAnchor(), []);
+  // Fork: a host can remember where the reader was when it replaces the diff.
+  useLayoutEffect(
+    () =>
+      onLeave &&
+      // This cleanup runs before the viewer inside unmounts.
+      (() => onLeave(codeViewRef.current?.captureScrollAnchor())),
+    [onLeave],
+  );
   const [codeViewElement, setCodeViewElement] = useState<HTMLDivElement | null>(null);
   const [viewportHeight, setViewportHeight] = useState(0);
   // Even a collapsed last file must be able to reach the active-file boundary.
