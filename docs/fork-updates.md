@@ -53,6 +53,8 @@ An interrupted process without a valid result is an error, not success.
 - This first version supports an installed macOS `.app` bundle. Development
   launches and other operating systems report an actionable error without
   launching Codex or falling back to upstream's installer.
+- Install Rust with rustup beforehand. Codiff 2 builds its terminal command from
+  `crates/`, using the version in `rust-toolchain.toml`.
 - Install/authenticate Codex beforehand. Existing `CODIFF_CODEX_PATH` discovery
   is supported; dependencies come from the fork's build instructions. Missing
   credentials, tools or permissions are blockers.
