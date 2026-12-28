@@ -207,7 +207,7 @@ test('a read-only review surface loads a deferred text section', async () => {
     loadButton?.click();
     loadButton?.click();
   });
-  await waitFor(() => expect(loadButton?.textContent).toBe('Loading...'));
+  await waitFor(() => expect(loadButton?.disabled).toBe(true));
   expect(contentLoader.loadSectionContent).toHaveBeenCalledOnce();
   expect(contentLoader.loadSectionContent).toHaveBeenCalledWith({
     force: true,

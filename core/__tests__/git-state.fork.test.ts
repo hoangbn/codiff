@@ -800,6 +800,8 @@ test('branch+ lazy reads compare the base with the final contents and keep limit
       summary: { canLoad: false },
     });
     expect(section('raw.bin')).toMatchObject({ binary: true, loadState: 'binary' });
+    // An identity naming only the base would keep a changed binary file marked as viewed.
+    expect(section('raw.bin')?.reviewIdentity).toBeUndefined();
 
     const loaded = await readDiffSectionContent(repo, {
       force: true,

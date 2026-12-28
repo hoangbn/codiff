@@ -434,14 +434,14 @@ function CodeViewHeader({
           </Button>
         ) : null}
         {contextLoadState === 'error' ? (
-          <button
+          <Button
             className="codiff-load-button"
             onClick={onRetrySectionContents}
             title="Retry loading full file context"
             type="button"
           >
             Retry
-          </button>
+          </Button>
         ) : null}
         {!readOnly || allowViewedToggle ? (
           <Checkbox
