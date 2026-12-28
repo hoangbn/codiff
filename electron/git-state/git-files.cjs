@@ -3,22 +3,13 @@
 const {
   EAGER_TEXT_FILE_LIMIT,
   MANUAL_TEXT_FILE_LIMIT,
+  batchForCommandLine,
   bufferToTextFile,
   createSummary,
   formatBytes,
   git,
   gitBufferWithInput,
 } = require('./common.cjs');
-
-/** @param {ReadonlyArray<string>} values @param {number} size */
-const chunk = (values, size) => {
-  /** @type {Array<Array<string>>} */
-  const chunks = [];
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-  return chunks;
-};
 
 /**
  * @param {string} repoRoot
@@ -31,11 +22,7 @@ const readTreeEntries = async (repoRoot, ref, paths, env) => {
   const entries = new Map();
   const uniquePaths = [...new Set(paths)];
 
-  for (const pathChunk of chunk(uniquePaths, 200)) {
-    if (pathChunk.length === 0) {
-      continue;
-    }
-
+  for (const pathChunk of batchForCommandLine(uniquePaths, (path) => [path])) {
     const raw = await git(
       repoRoot,
       ['ls-tree', '-rz', ref, '--', ...pathChunk.map((path) => `:(literal)${path}`)],

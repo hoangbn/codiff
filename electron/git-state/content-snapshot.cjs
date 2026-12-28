@@ -3,6 +3,7 @@
 const { constants, promises: fs } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const {
+  batchForCommandLine,
   createSection,
   getImageMimeType,
   git,
@@ -102,7 +103,15 @@ const captureRepositoryContent = async (state, directory) => {
   // Resolve hierarchy, macros, index fallback and info/global attributes now.
   // Exact path rules in info/attributes take precedence over mutable inputs.
   const attributes = paths.length
-    ? (await git(state.root, ['check-attr', '-z', '--all', '--', ...paths])).split('\0')
+    ? (
+        await gitBufferWithInput(
+          state.root,
+          ['check-attr', '-z', '--all', '--stdin'],
+          `${paths.join('\0')}\0`,
+        )
+      )
+        .toString('utf8')
+        .split('\0')
     : [];
   const rules = [];
   const externalPaths = new Set();
@@ -160,6 +169,16 @@ const captureRepositoryContent = async (state, directory) => {
   };
   /** @type {Map<string, string>} */
   const imported = new Map();
+  /** @param {string} repo @param {ReadonlyArray<string>} args @param {NodeJS.ProcessEnv} [sourceEnv] */
+  const listPaths = async (repo, args, sourceEnv) => {
+    let raw = '';
+    for (const batch of batchForCommandLine(paths, (path) => [path])) {
+      raw += await git(repo, [...args, '--', ...batch.map((path) => `:(literal)${path}`)], {
+        env: sourceEnv,
+      });
+    }
+    return raw;
+  };
   const oversized = new Set();
   /** @type {Map<string, import('../../core/types.ts').DiffImageContentResult>} */
   const unavailableImages = new Map();
@@ -202,13 +221,7 @@ const captureRepositoryContent = async (state, directory) => {
   };
   /** @param {string} repo @param {string} ref @param {NodeJS.ProcessEnv} [sourceEnv] */
   const retainTree = async (repo, ref, sourceEnv) => {
-    const raw = paths.length
-      ? await git(
-          repo,
-          ['ls-tree', '-rz', ref, '--', ...paths.map((path) => `:(literal)${path}`)],
-          { env: sourceEnv },
-        )
-      : '';
+    const raw = await listPaths(repo, ['ls-tree', '-rz', ref], sourceEnv);
     await writeIndex(await importEntries(repo, raw, true, sourceEnv));
     return (await git(worktree, ['write-tree'], { env })).trim();
   };
@@ -305,15 +318,7 @@ const captureRepositoryContent = async (state, directory) => {
     ).trim();
     await git(worktree, ['update-ref', 'HEAD', commit], { env });
   }
-  const index = paths.length
-    ? await git(state.root, [
-        'ls-files',
-        '--stage',
-        '-z',
-        '--',
-        ...paths.map((path) => `:(literal)${path}`),
-      ])
-    : '';
+  const index = await listPaths(state.root, ['ls-files', '--stage', '-z']);
   await writeIndex(await importEntries(state.root, index, false));
   for (const file of files) {
     const original = join(state.root, file.path);

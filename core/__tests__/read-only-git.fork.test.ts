@@ -104,6 +104,52 @@ test('reviews write no refs, objects or index changes to the source repository',
   });
 });
 
+test('reviews with many long paths stay inside the Windows command line limit', async () => {
+  await withRepo(async (repo) => {
+    const directory = 'nested-directory-with-a-long-name/'.repeat(8);
+    const paths = Array.from(
+      { length: 140 },
+      (_, index) => `${directory}file-${index.toString().padStart(4, '0')}.txt`,
+    );
+    for (const path of paths) {
+      await writeRepoFile(repo, path, `${path}\n`);
+    }
+    await commitAll(repo, 'base');
+    const base = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await git(repo, ['checkout', '-q', '-b', 'feature']);
+    for (const path of paths) {
+      await writeRepoFile(repo, path, `${path}\nchanged\n`);
+    }
+    // Removed from the index but still on disk, so a snapshot has to look for each one.
+    await git(repo, ['rm', '-q', '-r', '--cached', '.']);
+    await using captures = await createTemporaryDirectory('codiff-long-paths-');
+    const tracePath = join(captures.path, 'trace.jsonl');
+    using _environment = createTemporaryEnvironment({ GIT_TRACE2_EVENT: tracePath });
+    for (const type of ['branch-working-tree', 'working-tree'] as const) {
+      const state = await readRepositoryState(repo, { ref: base, type });
+      expect(state.files.length).toBeGreaterThanOrEqual(140);
+      await using directory = await createTemporaryDirectory('codiff-long-paths-');
+      const captured = await captureRepositoryContent(state, directory.path);
+      const file = state.files.at(-1)!;
+      const section = await captured.readSection({
+        force: true,
+        kind: file.sections.at(-1)!.kind,
+        path: file.path,
+        showWhitespace: true,
+        source: state.source,
+      });
+      expect(section.newFile?.contents).toBe(`${file.path}\nchanged\n`);
+    }
+    const longest = readFileSync(tracePath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { argv?: ReadonlyArray<string>; event: string })
+      .filter(({ event }) => event === 'start')
+      .map(({ argv = [] }) => argv.reduce((total, argument) => total + argument.length + 3, 0));
+    expect(Math.max(...longest)).toBeLessThan(32_767);
+  });
+}, 60_000);
+
 test('the untracked-file placeholder exports only public summary fields', async () => {
   await withRepo(async (repo) => {
     await commitAllEmpty(repo);
