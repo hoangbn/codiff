@@ -17,7 +17,7 @@ enum Interface {
 }
 
 /// By their names in `bin/arguments.js`.
-const APP_OPTIONS: &[&str] = &["completions", "public", "share", "web"];
+const APP_OPTIONS: &[&str] = &["capabilities", "completions", "public", "share", "web"];
 const TERMINAL_OPTIONS: &[&str] = &[
     "agy-data-dir",
     "agy-executable-path",
@@ -330,6 +330,7 @@ mod tests {
             App
         );
         assert_eq!(route(&["--web", "HEAD"], Some(Terminal)).unwrap(), App);
+        assert_eq!(route(&["--capabilities"], Some(Terminal)).unwrap(), App);
         assert!(route(&["-t", "--share"], None).is_err());
         assert!(route(&["--app", "--check"], None).is_err());
         let req = request(&args(&["--app", "-wt", "--commit", "mr", "--", "-a"]));

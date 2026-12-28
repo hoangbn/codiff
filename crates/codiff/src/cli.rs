@@ -9,7 +9,7 @@ use crate::config::Config;
 #[derive(Debug, Parser)]
 #[command(
     name = "codiff",
-    after_help = "Use --web for a private local browser review.",
+    after_help = "Use --web for a private local browser review.\nUse --capabilities to print desktop-source-v1 launch capabilities.",
     version,
     // An option given again, such as by Rex's action and then the words typed, takes its
     // last value.

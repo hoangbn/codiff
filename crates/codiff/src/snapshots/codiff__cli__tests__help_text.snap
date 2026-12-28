@@ -52,3 +52,4 @@ Options:
           Print help
 
 Use --web for a private local browser review.
+Use --capabilities to print desktop-source-v1 launch capabilities.
