@@ -285,9 +285,9 @@ const captureRepositoryContent = async (state, directory) => {
   }
   const originalItems = new Map(
     externalPaths.size
-      ? parseStatus(await git(state.root, ['status', '--porcelain=v1', '-z', '-uno'])).map(
-          (item) => [item.path, item],
-        )
+      ? parseStatus(
+          await git(state.root, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno']),
+        ).map((item) => [item.path, item])
       : [],
   );
   await captureNativePatches((request) =>

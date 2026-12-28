@@ -12,6 +12,7 @@ const {
   getGravatarHash,
   getWhitespaceDiffArgs,
   git,
+  gitPatch,
   MAX_UNTRACKED_INITIAL_ITEMS,
   parseStatus,
   readFileStat,
@@ -126,7 +127,7 @@ const readPatchMap = async (repoRoot, kind, options = {}) => {
     '--dst-prefix=b/',
     ...whitespaceArgs,
   ];
-  return splitPatchByPath(await git(repoRoot, args));
+  return splitPatchByPath(await gitPatch(repoRoot, args));
 };
 
 /** @param {string} repoRoot @returns {Promise<Array<StatusItem>>} */
@@ -206,7 +207,7 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const shouldUsePatchOnly = options.eagerContents === false;
   const [trackedStatus, untrackedItems, stagedPatches, unstagedPatches] = await Promise.all([
-    git(repoRoot, ['status', '--porcelain=v1', '-z', '-uno']),
+    git(repoRoot, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno']),
     listUntrackedItems(repoRoot),
     shouldUsePatchOnly ? readPatchMap(repoRoot, 'staged', options) : new Map(),
     shouldUsePatchOnly ? readPatchMap(repoRoot, 'unstaged', options) : new Map(),
@@ -287,7 +288,9 @@ const pendingStatus = new Map();
 const getStatusItemForPath = async (repoRoot, path, env) => {
   let pending = pendingStatus.get(repoRoot);
   if (!pending) {
-    pending = git(repoRoot, ['status', '--porcelain=v1', '-z', '-uno'], { env })
+    pending = git(repoRoot, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno'], {
+      env,
+    })
       .then((raw) => new Map(parseStatus(raw).map((item) => [item.path, item])))
       .finally(() => pendingStatus.delete(repoRoot));
     pendingStatus.set(repoRoot, pending);

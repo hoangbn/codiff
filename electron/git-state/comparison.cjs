@@ -2,10 +2,11 @@
 
 const {
   BINARY_DIFF_MARKER,
+  batchForCommandLine,
   fileSort,
   getFingerprint,
   getWhitespaceDiffArgs,
-  git,
+  gitPatch,
   readGitImageFile,
   summarizeContent,
   validateRepositoryPath,
@@ -67,21 +68,9 @@ const createComparisonPatchArgs = (newRef, oldRef, items, options) => [
  * @param {ComparisonOptions} options
  */
 const readComparisonPatch = (repoRoot, newRef, oldRef, item, options) =>
-  git(repoRoot, createComparisonPatchArgs(newRef, oldRef, [item], options), { env: options.env });
-
-/**
- * @template T
- * @param {ReadonlyArray<T>} values
- * @param {number} size
- */
-const chunk = (values, size) => {
-  /** @type {Array<Array<T>>} */
-  const chunks = [];
-  for (let index = 0; index < values.length; index += size) {
-    chunks.push(values.slice(index, index + size));
-  }
-  return chunks;
-};
+  gitPatch(repoRoot, createComparisonPatchArgs(newRef, oldRef, [item], options), {
+    env: options.env,
+  });
 
 /** @param {string} patch */
 const splitCommitPatch = (patch) =>
@@ -102,12 +91,10 @@ const readComparisonPatches = async (repoRoot, newRef, oldRef, items, options) =
   /** @type {Map<string, string>} */
   const patches = new Map();
 
-  for (const itemChunk of chunk(items, 200)) {
-    if (itemChunk.length === 0) {
-      continue;
-    }
-
-    const patch = await git(
+  for (const itemChunk of batchForCommandLine(items, (item) =>
+    item.oldPath ? [item.oldPath, item.path] : [item.path],
+  )) {
+    const patch = await gitPatch(
       repoRoot,
       createComparisonPatchArgs(newRef, oldRef, itemChunk, options),
       { env: options.env },

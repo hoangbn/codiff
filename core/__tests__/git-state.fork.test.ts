@@ -905,3 +905,19 @@ test('resolvePullRequestContentRefs resolves the diff against the merge base', a
     expect(refs?.base).not.toBe(baseTip);
   });
 });
+
+test('commit trailers join continuation lines', async () => {
+  await withRepo(async (repo) => {
+    await writeRepoFile(repo, 'file.txt', 'one\n');
+    await git(repo, ['add', '.']);
+    const message =
+      'Subject\n\nBody.\n\nNote: first\n  second\nReviewed-by: Ada <ada@example.com>\n';
+    await git(repo, ['commit', '-q', '-m', message]);
+    const { commitMetadata } = await readRepositoryState(repo, { ref: 'HEAD', type: 'commit' });
+    expect(commitMetadata?.body.trim()).toBe('Body.');
+    expect(commitMetadata?.trailers).toEqual([
+      { key: 'Note', value: 'first second' },
+      { key: 'Reviewed-by', value: 'Ada <ada@example.com>' },
+    ]);
+  });
+});

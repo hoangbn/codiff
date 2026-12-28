@@ -61,7 +61,15 @@ const hasWorkingTreeChanges = (repositoryRoot) => {
     return Boolean(
       execFileSync(
         'git',
-        ['-C', repositoryRoot, 'status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+        [
+          '-C',
+          repositoryRoot,
+          '--no-optional-locks',
+          'status',
+          '--porcelain=v1',
+          '-z',
+          '--untracked-files=normal',
+        ],
         { encoding: 'utf8' },
       ),
     );

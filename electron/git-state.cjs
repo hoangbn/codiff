@@ -118,6 +118,7 @@ const readWalkthroughRepositoryState = async (launchPath, source, options = {}) 
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const status = parseRepositoryWatcherStatus(
     await git(repoRoot, [
+      '--no-optional-locks',
       'status',
       '--porcelain=v2',
       '--branch',

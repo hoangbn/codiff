@@ -65,6 +65,72 @@ const git = async (repoPath, args, options = {}) => {
 };
 
 /**
+ * Run a Git command that prints patches without letting it save anything in the
+ * repository. A driver with `cachetextconv` stores its output as objects and a
+ * notes ref, and `git diff` rewrites the index to refresh file times, even with
+ * optional locks off.
+ *
+ * @param {string} repoPath
+ * @param {ReadonlyArray<string>} args
+ * @param {{env?: NodeJS.ProcessEnv}} [options]
+ */
+const gitPatch = async (repoPath, args, options = {}) => {
+  const env = options.env ?? process.env;
+  const cachedDrivers = await git(
+    repoPath,
+    ['config', '--null', '--name-only', '--get-regexp', String.raw`^diff\..*\.cachetextconv$`],
+    { env },
+  ).catch(() => '');
+  const count = Number(env.GIT_CONFIG_COUNT || 0);
+  const names = ['diff.autoRefreshIndex', ...new Set(cachedDrivers.split('\0').filter(Boolean))];
+  return git(repoPath, args, {
+    env: {
+      ...env,
+      GIT_CONFIG_COUNT: String(count + names.length),
+      ...Object.fromEntries(
+        names.flatMap((name, index) => [
+          [`GIT_CONFIG_KEY_${count + index}`, name],
+          [`GIT_CONFIG_VALUE_${count + index}`, 'false'],
+        ]),
+      ),
+      // Git refuses every ref update inside a quarantine, whatever the configuration says.
+      GIT_QUARANTINE_PATH: repoPath,
+    },
+  });
+};
+
+// Windows limits a whole command line to 32,767 characters.
+const COMMAND_LINE_PATHS_LIMIT = 24_000;
+
+/**
+ * Split items so the paths they put on a command line stay inside the Windows
+ * limit, for the Git commands that cannot read paths from standard input.
+ *
+ * @template T
+ * @param {ReadonlyArray<T>} items
+ * @param {(item: T) => ReadonlyArray<string>} getPaths
+ * @param {number} [maxItems]
+ */
+const batchForCommandLine = (items, getPaths, maxItems = 200) => {
+  /** @type {Array<Array<T>>} */
+  const batches = [];
+  let length = 0;
+  for (const item of items) {
+    // Allow for `:(literal)`, quotes and the separating space.
+    const size = getPaths(item).reduce((total, path) => total + path.length + 13, 0);
+    const batch = batches.at(-1);
+    if (!batch || batch.length >= maxItems || length + size > COMMAND_LINE_PATHS_LIMIT) {
+      batches.push([item]);
+      length = size;
+    } else {
+      batch.push(item);
+      length += size;
+    }
+  }
+  return batches;
+};
+
+/**
  * @param {string} repoPath
  * @param {ReadonlyArray<string>} args
  * @param {{env?: NodeJS.ProcessEnv}} [options]
@@ -673,7 +739,7 @@ const getPatch = async (repoRoot, item, kind, options = {}) => {
             item.path,
           ]
         : ['diff', '--patch', '--no-ext-diff', ...whitespaceArgs, '--', item.path];
-  const rawPatch = await git(repoRoot, ['--literal-pathspecs', ...args], { env: options.env });
+  const rawPatch = await gitPatch(repoRoot, ['--literal-pathspecs', ...args], { env: options.env });
   const diffStart = item.status === 'conflicted' ? rawPatch.indexOf('diff --git ') : -1;
   const patch =
     item.status !== 'conflicted' ? rawPatch : diffStart === -1 ? '' : rawPatch.slice(diffStart);
@@ -897,7 +963,9 @@ module.exports = {
   getImageMimeType,
   getWhitespaceDiffArgs,
   git,
+  batchForCommandLine,
   gitBufferWithInput,
+  gitPatch,
   gitOrEmpty,
   normalizeStatus,
   parseStatus,
