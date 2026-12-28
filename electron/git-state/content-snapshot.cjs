@@ -13,6 +13,7 @@ const {
   validateRepositoryPath,
 } = require('./common.cjs');
 const { withBranchSnapshot } = require('./branch-snapshot.cjs');
+const { readObjectBatches, readObjectSizes } = require('./git-files.cjs');
 const { readComparisonImageContent, readComparisonSectionContent } = require('./comparison.cjs');
 const workingTree = require('./working-tree.cjs');
 
@@ -167,8 +168,8 @@ const captureRepositoryContent = async (state, directory) => {
     const path = nativePatches.get(patchKey(request));
     return path ? JSON.parse(await fs.readFile(path, 'utf8')) : undefined;
   };
-  /** @type {Map<string, string>} */
-  const imported = new Map();
+  /** @type {Set<string>} */
+  const imported = new Set();
   /** @param {string} repo @param {ReadonlyArray<string>} args @param {NodeJS.ProcessEnv} [sourceEnv] */
   const listPaths = async (repo, args, sourceEnv) => {
     /** @type {Array<string>} */
@@ -188,36 +189,75 @@ const captureRepositoryContent = async (state, directory) => {
   const oversized = new Set();
   /** @type {Map<string, import('../../core/types.ts').DiffImageContentResult>} */
   const unavailableImages = new Map();
-  /** @param {string} repo @param {ReadonlyArray<string>} entries @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
-  const importEntries = async (repo, entries, tree, sourceEnv) => {
-    const records = [];
-    for (const record of entries) {
-      const tab = record.indexOf('\t');
-      const path = record.slice(tab + 1);
-      const [mode, second, third] = record.slice(0, tab).split(' ');
-      const object = tree ? third : second;
-      const stage = tree ? '0' : third;
-      if (tree ? second !== 'blob' : mode === '160000') continue;
-      const size = Number((await git(repo, ['cat-file', '-s', object], { env: sourceEnv })).trim());
-      if (size > IMAGE_FILE_LIMIT) {
-        oversized.add(path);
-        continue;
+  /**
+   * Copy blobs into the private repository. It uses the source's object format, so ids match.
+   * @param {string} repo
+   * @param {ReadonlyArray<{object: string; size: number}>} objects
+   * @param {NodeJS.ProcessEnv} [sourceEnv]
+   */
+  const importObjects = async (repo, objects, sourceEnv) => {
+    for await (const contents of readObjectBatches(repo, objects, sourceEnv)) {
+      await gitBufferWithInput(
+        worktree,
+        ['fast-import', '--quiet'],
+        Buffer.concat(
+          [...contents.values()].flatMap((bytes) => [
+            Buffer.from(`blob\ndata ${bytes.length}\n`),
+            bytes,
+            Buffer.from('\n'),
+          ]),
+        ),
+        { env },
+      );
+      for (const object of contents.keys()) {
+        imported.add(object);
       }
-      let retained = imported.get(object);
-      if (!retained) {
-        const bytes = await gitBufferWithInput(repo, ['cat-file', 'blob', object], '', {
-          env: sourceEnv,
-        });
-        retained = (
-          await gitBufferWithInput(worktree, ['hash-object', '-w', '--stdin'], bytes, { env })
-        )
-          .toString()
-          .trim();
-        imported.set(object, retained);
-      }
-      records.push(`${mode} ${retained} ${stage}\t${path}\0`);
     }
-    return records.join('');
+  };
+  /** @param {string} repo @param {ReadonlyArray<string>} records @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
+  const importEntries = async (repo, records, tree, sourceEnv) => {
+    const entries = records
+      .map((record) => {
+        const tab = record.indexOf('\t');
+        const [mode, second, third] = record.slice(0, tab).split(' ');
+        return {
+          isBlob: tree ? second === 'blob' : mode !== '160000',
+          mode,
+          object: tree ? third : second,
+          path: record.slice(tab + 1),
+          stage: tree ? '0' : third,
+        };
+      })
+      .filter(({ isBlob }) => isBlob);
+    const sizes = await readObjectSizes(
+      repo,
+      entries.map(({ object }) => object),
+      sourceEnv,
+    );
+    /** @param {string} object */
+    const isOversized = (object) => (sizes.get(object)?.size ?? 0) > IMAGE_FILE_LIMIT;
+    await importObjects(
+      repo,
+      [...sizes]
+        .filter(([object]) => !isOversized(object) && !imported.has(object))
+        .map(([object, { size }]) => ({ object, size })),
+      sourceEnv,
+    );
+    const unreadable = entries.find(({ object }) => !isOversized(object) && !imported.has(object));
+    if (unreadable) {
+      // A batch does not say why it skipped an object, so ask about that one alone.
+      await git(repo, ['cat-file', '-s', unreadable.object], { env: sourceEnv });
+      await git(repo, ['cat-file', 'blob', unreadable.object], { env: sourceEnv });
+      throw new Error(`Git could not read ${unreadable.path}.`);
+    }
+    return entries
+      .filter(({ object, path }) => {
+        if (!isOversized(object)) return true;
+        oversized.add(path);
+        return false;
+      })
+      .map(({ mode, object, path, stage }) => `${mode} ${object} ${stage}\t${path}\0`)
+      .join('');
   };
   /** @param {string} records */
   const writeIndex = async (records) => {

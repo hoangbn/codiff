@@ -89,29 +89,40 @@ const readObjectSizes = async (repoRoot, objects, env) => {
   return sizes;
 };
 
+const OBJECT_BATCH_BYTES = 32 * 1024 * 1024;
+
 /**
+ * Read blobs in batches that stay small enough to hold in memory.
+ *
  * @param {string} repoRoot
  * @param {ReadonlyArray<{object: string; size: number}>} objects
  * @param {NodeJS.ProcessEnv} [env]
+ * @returns {AsyncGenerator<Map<string, Buffer>>}
  */
-const readObjectContents = async (repoRoot, objects, env) => {
-  /** @type {Map<string, Buffer>} */
-  const contents = new Map();
-  /** @type {Array<{object: string; size: number}>} */
-  let batch = [];
+const readObjectBatches = async function* (repoRoot, objects, env) {
+  /** @type {Array<Array<{object: string; size: number}>>} */
+  const batches = [];
   let batchSize = 0;
-
-  const flush = async () => {
-    if (batch.length === 0) {
-      return;
+  for (const item of objects) {
+    const batch = batches.at(-1);
+    if (!batch || (batchSize > 0 && batchSize + item.size > OBJECT_BATCH_BYTES)) {
+      batches.push([item]);
+      batchSize = item.size;
+    } else {
+      batch.push(item);
+      batchSize += item.size;
     }
+  }
 
+  for (const batch of batches) {
     const output = await gitBufferWithInput(
       repoRoot,
       ['cat-file', '--batch'],
       `${batch.map((item) => item.object).join('\n')}\n`,
       { env },
     );
+    /** @type {Map<string, Buffer>} */
+    const contents = new Map();
     let offset = 0;
 
     for (const item of batch) {
@@ -133,20 +144,23 @@ const readObjectContents = async (repoRoot, objects, env) => {
       offset = contentEnd + 1;
     }
 
-    batch = [];
-    batchSize = 0;
-  };
-
-  for (const item of objects) {
-    if (batchSize > 0 && batchSize + item.size > 32 * 1024 * 1024) {
-      await flush();
-    }
-
-    batch.push(item);
-    batchSize += item.size;
+    yield contents;
   }
+};
 
-  await flush();
+/**
+ * @param {string} repoRoot
+ * @param {ReadonlyArray<{object: string; size: number}>} objects
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+const readObjectContents = async (repoRoot, objects, env) => {
+  /** @type {Map<string, Buffer>} */
+  const contents = new Map();
+  for await (const batch of readObjectBatches(repoRoot, objects, env)) {
+    for (const [object, buffer] of batch) {
+      contents.set(object, buffer);
+    }
+  }
   return contents;
 };
 
@@ -259,4 +273,6 @@ const readGitFiles = async (repoRoot, ref, paths, options = {}) => {
 module.exports = {
   createEmptyFileContent,
   readGitFiles,
+  readObjectBatches,
+  readObjectSizes,
 };
