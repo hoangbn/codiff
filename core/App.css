@@ -389,9 +389,10 @@ a.review-top-bar-source:focus-visible {
   white-space: nowrap;
 }
 
+/* The label's box is trimmed to its letters, so clip only sideways. */
 .review-top-bar-source-label {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
 }
 
@@ -470,6 +471,11 @@ html[data-codiff-platform='darwin'] body[data-nkzw] {
   -webkit-app-region: no-drag;
   min-width: 0;
   flex: none;
+}
+
+/* Fork: embedded reviews have no PR toolbar to center this control. */
+.review-top-bar > .review-mode-control {
+  align-self: center;
 }
 
 .review-mode-control .nkzw-segments {
