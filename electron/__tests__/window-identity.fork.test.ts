@@ -29,10 +29,8 @@ const { getWindowIdentity } = require('../window-identity.cjs') as {
           };
       walkthrough?: boolean;
       walkthroughFile?: string;
-      planFile?: string;
-      planResultFile?: string;
     },
-  ) => { key: string; repositoryRoot: string; sourceKey: string } | null;
+  ) => Promise<{ key: string; repositoryRoot: string; sourceKey: string } | null>;
   getWindowIdentityForRepositoryState: (state: {
     root: string;
     source:
@@ -62,9 +60,8 @@ test('window identities resolve commit-search expressions to the commit SHA', as
   await initRepository(directory.path);
   const head = await git(directory.path, ['rev-parse', 'HEAD']);
 
-  expect(
-    getWindowIdentity(directory.path, {
-      source: { ref: ':/initial', type: 'commit' },
-    })?.sourceKey,
-  ).toBe(`commit:${head}`);
+  const identity = await getWindowIdentity(directory.path, {
+    source: { ref: ':/initial', type: 'commit' },
+  });
+  expect(identity?.sourceKey).toBe(`commit:${head}`);
 });

@@ -1,6 +1,6 @@
 // @ts-check
 
-const { getCommitRevision } = require('../git-revision.cjs');
+const { getCommitRevision } = require('../../bin/git-revision.cjs');
 const {
   createSection,
   fileSort,

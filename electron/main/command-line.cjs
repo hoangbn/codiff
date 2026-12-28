@@ -4,14 +4,15 @@ const { execFileSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { parseArgs } = require('node:util');
-const { getCommitRevision } = require('../git-revision.cjs');
+const { getCommitRevision } = require('../../bin/git-revision.cjs');
 const { readWalkthroughContext } = require('../walkthrough-context.cjs');
 const { parseReviewUrl, resolveReviewUrl } = require('../review-source.cjs');
 const {
   getReviewPositionals,
+  resolveRangeCandidate,
   validateReviewSelectors,
   validateSourceFlags,
-} = require('../launch-selectors.cjs');
+} = require('../../bin/launch-selectors.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').CodiffLaunchOptions} CodiffLaunchOptions
@@ -233,12 +234,16 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
     positionalSources: positionalInputs.sourceCandidates,
     providerSourceCount,
   });
-  const range =
-    rangeCandidate && !isCommitRef(resolve(repositoryPath || process.cwd()), rangeCandidate)
-      ? parseRangeArgument(rangeCandidate)
-      : null;
+  const rangeRepository = resolve(repositoryPath || process.cwd());
+  const resolvedRange = resolveRangeCandidate(
+    rangeCandidate,
+    rangeCandidate ? parseRangeArgument(rangeCandidate) : null,
+    (/** @type {string} */ ref) => isCommitRef(rangeRepository, ref),
+  );
+  const range = resolvedRange.range ?? null;
+  commitRef = resolvedRange.commitRef ?? commitRef;
   if (rangeCandidate && !range) {
-    commitRef = rangeCandidate;
+    sourceCandidate = null;
   }
 
   if (!range && !commitRef && !branchRef && sourceCandidate) {

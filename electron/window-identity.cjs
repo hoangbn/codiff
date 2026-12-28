@@ -3,7 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const { realpathSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
-const { getCommitRevision } = require('./git-revision.cjs');
+const { getCommitRevision } = require('../bin/git-revision.cjs');
 const { resolveRangeRefs } = require('./git-state/commit.cjs');
 const { parseReviewUrl } = require('./review-source.cjs');
 

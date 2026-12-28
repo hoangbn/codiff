@@ -2,13 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import gitRevision from '../electron/git-revision.cjs';
-import launchSelectors from '../electron/launch-selectors.cjs';
 import reviewSource from '../electron/review-source.cjs';
+import gitRevision from './git-revision.cjs';
+import launchSelectors from './launch-selectors.cjs';
 
 const { parseReviewUrl, resolveReviewUrl } = reviewSource;
 const { getCommitRevision } = gitRevision;
-const { getReviewPositionals, validateReviewSelectors, validateSourceFlags } = launchSelectors;
+const {
+  getReviewPositionals,
+  resolveRangeCandidate,
+  validateReviewSelectors,
+  validateSourceFlags,
+} = launchSelectors;
 
 export const flagDefinitions = [
   {
@@ -478,17 +483,21 @@ export const parseArguments = (args) => {
   });
   const repositoryPath = resolve(requestedPath ?? process.cwd());
   const parsedRange = rangeCandidate ? parseRangeArgument(rangeCandidate) : null;
-  const range = parsedRange && !isCommitRef(repositoryPath, rangeCandidate) ? parsedRange : null;
-  if (range && values.web === true) {
-    const { base, head, symmetric } = range;
+  const resolvedRange = resolveRangeCandidate(rangeCandidate, parsedRange, (ref) =>
+    isCommitRef(repositoryPath, ref),
+  );
+  const range = resolvedRange.range ?? null;
+  commitRef = resolvedRange.commitRef ?? commitRef;
+  if (rangeCandidate && !range) {
+    sourceCandidate = null;
+  }
+  if (parsedRange && !resolvedRange.commitRef && values.web === true) {
+    const { base, head, symmetric } = parsedRange;
     if (!isCommitRef(repositoryPath, base) || !isCommitRef(repositoryPath, head)) {
       throw new Error(
         `Could not resolve range ${base}${symmetric ? '...' : '..'}${head}: both ends must be commits.`,
       );
     }
-  }
-  if (rangeCandidate && !range) {
-    commitRef = rangeCandidate;
   }
   if (!range && !commitRef && !branchRef && sourceCandidate) {
     const source = resolveSourceCandidate(repositoryPath, sourceCandidate);

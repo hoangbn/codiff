@@ -383,9 +383,10 @@ test('parseArguments reads base...target and base..target as a range', async () 
     expect(parseArguments(['base..target'])).toMatchObject({
       range: { base: 'base', head: 'target', symmetric: false },
     });
-    expect(parseArguments(['nope...nada']).range).toEqual({
+    // One resolved endpoint means a range was intended, so it must fail rather than fall back.
+    expect(parseArguments(['nope...target']).range).toEqual({
       base: 'nope',
-      head: 'nada',
+      head: 'target',
       symmetric: true,
     });
   });

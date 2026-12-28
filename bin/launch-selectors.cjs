@@ -81,4 +81,27 @@ const validateReviewSelectors = ({
   }
 };
 
-module.exports = { getReviewPositionals, validateReviewSelectors, validateSourceFlags };
+/**
+ * A range whose endpoints both fail to resolve may just be a stray dotted
+ * argument, so it is not read as a source. One resolved endpoint, or commit-search
+ * syntax, means a range was intended and must fail instead of showing other changes.
+ */
+const isRangeShapedName = (candidate, { base, head }, isCommit) =>
+  !candidate.includes('^{/') && !candidate.includes(':/') && !isCommit(base) && !isCommit(head);
+
+/** Read a range-shaped argument as a commit expression, a range, or neither. */
+const resolveRangeCandidate = (candidate, range, isCommit) =>
+  !candidate || !range
+    ? {}
+    : isCommit(candidate)
+      ? { commitRef: candidate }
+      : isRangeShapedName(candidate, range, isCommit)
+        ? {}
+        : { range };
+
+module.exports = {
+  getReviewPositionals,
+  resolveRangeCandidate,
+  validateReviewSelectors,
+  validateSourceFlags,
+};
