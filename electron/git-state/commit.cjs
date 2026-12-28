@@ -518,61 +518,73 @@ const resolveBranchWorkingTreeComparison = async (launchPath, input) => {
 const getCombinedSectionRef = (oldRef) => `combined:${oldRef}`;
 
 /**
+ * List changed files with what decides the patch Git prints for each one: its
+ * new contents, and whether Git calls the change a rename or a type change.
+ *
+ * @param {string} repoRoot
+ * @param {string} oldRef
+ * @param {string} newRef
+ * @param {NodeJS.ProcessEnv} env
+ */
+const readCombinedChanges = async (repoRoot, oldRef, newRef, env) => {
+  const parts = (
+    await git(repoRoot, ['diff', '--raw', '--no-abbrev', '-z', '-M', oldRef, newRef], { env })
+  ).split('\0');
+  /** @type {Array<{identity: string; item: Pick<StatusItem, 'oldPath' | 'path' | 'status'>}>} */
+  const changes = [];
+  for (let index = 0; parts[index];) {
+    const [, , , object, code] = parts[index++].split(' ');
+    const status = normalizeStatus(code[0]);
+    const oldPath = status === 'renamed' ? parts[index++] : undefined;
+    const path = parts[index++];
+    changes.push({
+      identity: [
+        status === 'deleted' ? 'deleted' : object,
+        ...(oldPath ? ['renamed', oldPath] : code[0] === 'T' ? ['type-changed'] : []),
+      ].join(':'),
+      item: { ...(oldPath ? { oldPath } : {}), path, status },
+    });
+  }
+  return changes;
+};
+
+/**
  * The snapshot stages conflicted paths as their working contents, so restore
  * the real `conflicted` status and keep unresolved paths visible even when
  * their working contents already match the base.
  * @param {string} repoRoot
  * @param {import('./branch-snapshot.cjs').BranchSnapshot} snapshot
  * @param {string} oldRef
- */
-const readBranchWorkingTreeStatus = async (repoRoot, snapshot, oldRef) => {
-  const status = await readCommitNameStatus(repoRoot, snapshot.tree, oldRef, {
-    env: snapshot.env,
-    sort: false,
-  });
-  const conflicted = new Set(snapshot.conflictedPaths);
-  /** @type {Array<Pick<StatusItem, 'oldPath' | 'path' | 'status'>>} */
-  const items = status.map((item) =>
-    conflicted.has(item.path) ? { ...item, status: 'conflicted' } : item,
-  );
-  const paths = new Set(items.map((item) => item.path));
-  for (const path of conflicted) {
-    if (!paths.has(path)) {
-      items.push({ path, status: 'conflicted' });
-    }
-  }
-  return items;
-};
-
-/**
- * Identify the combined sections of a snapshot. A file without pending changes
- * has the same diff as its commit, so a walkthrough may name either.
- * @param {string} repoRoot
- * @param {import('./branch-snapshot.cjs').BranchSnapshot} snapshot
- * @param {string} oldRef
  * @param {string | undefined} headRef
  */
-const describeCombinedSection = async (repoRoot, snapshot, oldRef, headRef) => ({
-  headRef,
-  kind: /** @type {const} */ ('combined'),
-  pendingPaths: headRef
-    ? new Set([
-        ...snapshot.conflictedPaths,
-        ...(
-          await git(
-            repoRoot,
-            ['diff', '--name-only', '--no-renames', '-z', headRef, snapshot.tree],
-            {
-              env: snapshot.env,
-            },
-          )
-        )
-          .split('\0')
-          .filter(Boolean),
-      ])
-    : undefined,
-  ref: getCombinedSectionRef(oldRef),
-});
+const readBranchWorkingTreeStatus = async (repoRoot, snapshot, oldRef, headRef) => {
+  const [changes, committedChanges] = await Promise.all([
+    readCombinedChanges(repoRoot, oldRef, snapshot.tree, snapshot.env),
+    headRef ? readCombinedChanges(repoRoot, oldRef, headRef, snapshot.env) : [],
+  ]);
+  const committed = new Map(committedChanges.map(({ identity, item }) => [item.path, identity]));
+  const conflicted = new Set(snapshot.conflictedPaths);
+  const ref = getCombinedSectionRef(oldRef);
+  /** @type {Map<string, ReadonlyArray<string>>} */
+  const hunkScopes = new Map();
+  /** @type {Array<Pick<StatusItem, 'oldPath' | 'path' | 'status'>>} */
+  const status = [];
+  for (const { identity, item } of changes) {
+    const isConflicted = conflicted.delete(item.path);
+    status.push(isConflicted ? { ...item, status: 'conflicted' } : item);
+    hunkScopes.set(item.path, [
+      `${item.path}:${ref}:${identity}`,
+      // The commit shows the same patch, so a walkthrough may name either.
+      ...(!isConflicted && committed.get(item.path) === identity
+        ? [`${item.path}:${headRef}`]
+        : []),
+    ]);
+  }
+  for (const path of conflicted) {
+    status.push({ path, status: 'conflicted' });
+  }
+  return { section: { hunkScopes, kind: /** @type {const} */ ('combined'), ref }, status };
+};
 
 /**
  * Untracked entries the working-tree selection collapses (generated
@@ -611,10 +623,12 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
   const ref = getCombinedSectionRef(oldRef);
 
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const [status, section] = await Promise.all([
-      readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef),
-      describeCombinedSection(repoRoot, snapshot, oldRef, source.headRef),
-    ]);
+    const { section, status } = await readBranchWorkingTreeStatus(
+      repoRoot,
+      snapshot,
+      oldRef,
+      source.headRef,
+    );
     const [state, placeholders] = await Promise.all([
       readComparisonState({
         launchPath,
@@ -653,10 +667,12 @@ const withBranchWorkingTreeContent = async (launchPath, source, run) => {
   const comparison = await resolveBranchWorkingTreeComparison(launchPath, source);
   const { oldRef, repoRoot } = comparison;
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const [status, section] = await Promise.all([
-      readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef),
-      describeCombinedSection(repoRoot, snapshot, oldRef, comparison.source.headRef),
-    ]);
+    const { section, status } = await readBranchWorkingTreeStatus(
+      repoRoot,
+      snapshot,
+      oldRef,
+      comparison.source.headRef,
+    );
     return run({
       readSection: (request) =>
         readComparisonSectionContent(

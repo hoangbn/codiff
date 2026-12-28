@@ -228,19 +228,12 @@ const readGitFiles = async (repoRoot, ref, paths, options = {}) => {
 
     const object = sizes.get(entry.object);
     if (!object || object.type !== 'blob') {
-      files.set(path, {
-        ...createEmptyFileContent(path, ref, options.refScopedEmptyCacheKey),
-        object: entry.object,
-      });
+      files.set(path, createEmptyFileContent(path, ref, options.refScopedEmptyCacheKey));
       continue;
     }
 
     if (object.size > limit) {
-      files.set(path, {
-        ...createLargeBlobResult(object.size, limit),
-        fingerprint: entry.object,
-        object: entry.object,
-      });
+      files.set(path, { ...createLargeBlobResult(object.size, limit), fingerprint: entry.object });
       continue;
     }
 
@@ -250,7 +243,6 @@ const readGitFiles = async (repoRoot, ref, paths, options = {}) => {
       buffer
         ? {
             available: true,
-            object: entry.object,
             ...bufferToTextFile(
               path,
               buffer,

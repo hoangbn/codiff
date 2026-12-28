@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile);
  * @typedef {'staged' | 'unstaged'} WorkingTreeSectionKind
  * @typedef {{cacheKey: string; contents: string; name: string}} TextFile
  * @typedef {{reason: string; canLoad?: boolean; fileCount?: number; fingerprint?: string; limit?: number; size?: number}} DiffSummary
- * @typedef {{available?: boolean; binary: boolean; file?: TextFile; fingerprint?: string; loadState?: DiffSection['loadState']; object?: string; summary?: DiffSummary}} FileContentResult
+ * @typedef {{available?: boolean; binary: boolean; file?: TextFile; fingerprint?: string; loadState?: DiffSection['loadState']; summary?: DiffSummary}} FileContentResult
  * @typedef {{
  *   conflictStage?: 1 | 2 | 3;
  *   directory?: boolean;

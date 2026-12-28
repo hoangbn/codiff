@@ -1,3 +1,4 @@
+import { rm, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -127,6 +128,62 @@ test('a branch walkthrough stops matching when its code changes, while comments 
     ).not.toThrow();
   });
 });
+
+test('a branch walkthrough stops matching when Git stops calling its change a rename', async () => {
+  await withRepo(async (repo) => {
+    const contents = Array.from({ length: 20 }, (_, index) => `line ${index}\n`).join('');
+    await writeRepoFile(repo, 'old.txt', contents);
+    await commitAll(repo, 'base');
+    const target = (await git(repo, ['branch', '--show-current'])).trim();
+    await git(repo, ['checkout', '-q', '-b', 'feature']);
+    await git(repo, ['mv', 'old.txt', 'new.txt']);
+    await writeRepoFile(repo, 'new.txt', `${contents}last\n`);
+    await commitAll(repo, 'move and edit');
+    const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    const read = async () => {
+      const state = await readRepositoryState(repo, { ref: target, type: 'branch-working-tree' });
+      return { file: state.files.find(({ path }) => path === 'new.txt')!, state };
+    };
+    const renamed = await read();
+    expect(renamed.file.status).toBe('renamed');
+    const ids = [`${renamed.file.sections[0].hunkScopes![0]}:h1`, `new.txt:${head}:h1`];
+    for (const id of ids) {
+      expect(() =>
+        assertWalkthroughHunkIdsResolve(walkthrough(id), renamed.state.files),
+      ).not.toThrow();
+    }
+
+    // Bringing the old file back leaves `new.txt` alone, but its patch now adds every line.
+    await writeRepoFile(repo, 'old.txt', contents);
+    const added = await read();
+    expect(added.file.status).toBe('added');
+    expect(added.file.sections[0].patch).not.toBe(renamed.file.sections[0].patch);
+    for (const id of ids) {
+      expect(() => assertWalkthroughHunkIdsResolve(walkthrough(id), added.state.files), id).toThrow(
+        'Unresolved hunk ids',
+      );
+    }
+  });
+});
+
+test.skipIf(process.platform === 'win32')(
+  'a branch walkthrough stops matching when a file becomes a link with the same contents',
+  async () => {
+    await withBranch(async ({ read, repo }) => {
+      await writeRepoFile(repo, 'value.txt', 'destination');
+      const edited = await read();
+      const id = `${edited.files[0].sections[0].hunkScopes![0]}:h1`;
+      expect(() => assertWalkthroughHunkIdsResolve(walkthrough(id), edited.files)).not.toThrow();
+      await rm(join(repo, 'value.txt'));
+      await symlink('destination', join(repo, 'value.txt'));
+      const linked = await read();
+      expect(linked.files[0].sections[0].patch).toContain('new file mode 120000');
+      expect(() => assertWalkthroughHunkIdsResolve(walkthrough(id), linked.files)).toThrow(
+        'Unresolved hunk ids',
+      );
+    });
+  },
+);
 
 test('combined branch comments and viewed marks stay apart from the terminal and survive commits', async () => {
   await using config = await createTemporaryDirectory('codiff-combined-state-');

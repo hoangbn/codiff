@@ -235,6 +235,11 @@ const captureRepositoryContent = async (state, directory) => {
   if (source.type === 'branch-working-tree') {
     if (!source.baseRef) throw new Error('The combined comparison must have a resolved base.');
     const oldRef = source.baseRef;
+    const combinedSection = {
+      hunkScopes: new Map(files.map((file) => [file.path, file.sections[0].hunkScopes])),
+      kind: /** @type {const} */ ('combined'),
+      ref: `combined:${oldRef}`,
+    };
     const retained = await withBranchSnapshot(state.root, async (snapshot) => {
       await captureNativePatches((request) =>
         readComparisonSectionContent(
@@ -249,7 +254,7 @@ const captureRepositoryContent = async (state, directory) => {
             force: request.force,
             showWhitespace: request.showWhitespace,
             literalPaths: true,
-            section: { kind: 'combined', ref: `combined:${oldRef}` },
+            section: combinedSection,
           },
         ),
       );
@@ -282,7 +287,7 @@ const captureRepositoryContent = async (state, directory) => {
             showWhitespace: request.showWhitespace,
             literalPaths: true,
             blobCacheKeys: true,
-            section: { kind: 'combined', ref: `combined:${oldRef}` },
+            section: combinedSection,
           },
         );
         const patch = section.loadState === 'ready' ? await readNativePatch(request) : undefined;

@@ -28,9 +28,8 @@ const { splitFilePatches } = require('./working-tree.cjs');
  *   force?: boolean;
  *   literalPaths?: boolean;
  *   section?: {
- *     headRef?: string;
+ *     hunkScopes?: ReadonlyMap<string, ReadonlyArray<string> | undefined>;
  *     kind: DiffSection['kind'];
- *     pendingPaths?: ReadonlySet<string>;
  *     ref: string;
  *   };
  *   showWhitespace?: boolean;
@@ -199,22 +198,10 @@ const createComparisonFileWithOptions = (
     section?.kind,
     baseRef,
   );
-  if (!section) {
-    return file;
-  }
   // The section's id stays put while its file is edited, so comments keep their place.
-  // Hunk ids must not: they name the contents they were written for.
-  const { headRef, pendingPaths } = section;
-  const committed =
-    headRef &&
-    pendingPaths &&
-    !pendingPaths.has(item.path) &&
-    !(item.oldPath && pendingPaths.has(item.oldPath));
-  const hunkScopes = [
-    `${item.path}:${section.ref}:${newFile.object ?? 'deleted'}`,
-    ...(committed ? [`${item.path}:${headRef}`] : []),
-  ];
-  return { ...file, sections: [{ ...file.sections[0], hunkScopes }] };
+  // Hunk ids must not: they name the patch they were written for.
+  const hunkScopes = section?.hunkScopes?.get(item.path);
+  return hunkScopes ? { ...file, sections: [{ ...file.sections[0], hunkScopes }] } : file;
 };
 
 /**

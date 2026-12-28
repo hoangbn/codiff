@@ -101,8 +101,9 @@ The `<scope>` segment depends on which diff you anchored against:
   - a file with uncommitted changes, in the app and `--web`:
     `combined:<merge-base SHA>:<blob>`. Use the full SHAs from `git merge-base <branch> HEAD`
     and `git hash-object -- <file>`, or the word `deleted` for a removed file. For example:
-    `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. Editing the file changes its blob, so the
-    walkthrough has to be written again.
+    `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. If Git calls the change a rename, add
+    `:renamed:<old path>` after the blob; if a file became a link or a link became a file, add
+    `:type-changed`. Editing the file changes its blob, so the walkthrough has to be written again.
   - a file with uncommitted changes, in the terminal (`--tui` or `--check`): separate `HEAD`
     SHA, `staged` and `unstaged` scopes.
 
