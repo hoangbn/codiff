@@ -87,23 +87,24 @@ The `<scope>` segment depends on which diff you anchored against:
 
 - `staged` — the staged diff (`git diff --staged`).
 - `unstaged` — the working-tree diff (`git diff`).
-- `combined:<merge-base SHA>` — the cumulative `branch+` / “All changes vs main”
-  diff, including the default branch target (`codiff <branch>`). Use the full
-  40-character SHA from `git merge-base <branch> HEAD`, not `HEAD` or the target
-  branch's tip. Each file has one base-to-current section; ordinary local edits
-  preserve its scope id. For example: `src/app.ts:combined:<merge-base SHA>:h1`.
-  This applies to the desktop app and `--web`. In the terminal (`--tui` or `--check`), a
-  branch review keeps separate scopes: the full `HEAD` SHA for committed hunks, then
-  `staged` and `unstaged`.
 - `pull-request:<number>` — a pull request.
-- `<commit SHA>` — historical targets: a single commit, a committed-only branch
-  comparison, or a ref range. This is always the **full 40-character SHA of the diff's new (head) side**,
+- `<commit SHA>` — every commit-like target: a single commit, a branch comparison, or a
+  ref range. This is always the **full 40-character SHA of the diff's new (head) side**,
   resolved with `git rev-parse` — never a ref name or a `branch:`/`range:` prefix:
-  - single commit (`codiff <commit-ref>`): the resolved commit SHA.
-  - committed-only in-app branch comparison (`branch-diff` source): the resolved
-    **`HEAD`** SHA, _not_ `<branch>`. `codiff <branch>` always uses the combined
-    scope, even when the working tree is clean.
+  - single commit (`codiff <ref>`): the resolved commit SHA.
+  - branch comparison (`codiff <branch>` — current branch vs `<branch>`): the resolved
+    **`HEAD`** SHA, _not_ `<branch>`.
   - ref range (`codiff base..head` or `base...head`): the resolved SHA of `head`.
+- A branch review (`codiff <branch>`, or “All changes vs main” in the app) also
+  covers uncommitted changes:
+  - a file without uncommitted changes: the `HEAD` SHA above.
+  - a file with uncommitted changes, in the app and `--web`:
+    `combined:<merge-base SHA>:<blob>`. Use the full SHAs from `git merge-base <branch> HEAD`
+    and `git hash-object -- <file>`, or the word `deleted` for a removed file. For example:
+    `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. Editing the file changes its blob, so the
+    walkthrough has to be written again.
+  - a file with uncommitted changes, in the terminal (`--tui` or `--check`): separate `HEAD`
+    SHA, `staged` and `unstaged` scopes.
 
 ## Validation
 

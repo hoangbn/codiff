@@ -2,6 +2,11 @@ import type { CodiffAgentBackend, CodiffDiffStyle } from './config/types.ts';
 
 export type DiffSection = {
   binary: boolean;
+  /**
+   * Names walkthrough hunks by the contents they describe. The first scope is
+   * canonical; the others are accepted too. Without it, hunks use the section id.
+   */
+  hunkScopes?: ReadonlyArray<string>;
   id: string;
   kind: 'combined' | 'commit' | 'pull-request' | 'staged' | 'unstaged';
   loadState?: 'binary' | 'deferred' | 'directory' | 'error' | 'ready' | 'too-large';

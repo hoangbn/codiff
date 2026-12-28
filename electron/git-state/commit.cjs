@@ -545,6 +545,36 @@ const readBranchWorkingTreeStatus = async (repoRoot, snapshot, oldRef) => {
 };
 
 /**
+ * Identify the combined sections of a snapshot. A file without pending changes
+ * has the same diff as its commit, so a walkthrough may name either.
+ * @param {string} repoRoot
+ * @param {import('./branch-snapshot.cjs').BranchSnapshot} snapshot
+ * @param {string} oldRef
+ * @param {string | undefined} headRef
+ */
+const describeCombinedSection = async (repoRoot, snapshot, oldRef, headRef) => ({
+  headRef,
+  kind: /** @type {const} */ ('combined'),
+  pendingPaths: headRef
+    ? new Set([
+        ...snapshot.conflictedPaths,
+        ...(
+          await git(
+            repoRoot,
+            ['diff', '--name-only', '--no-renames', '-z', headRef, snapshot.tree],
+            {
+              env: snapshot.env,
+            },
+          )
+        )
+          .split('\0')
+          .filter(Boolean),
+      ])
+    : undefined,
+  ref: getCombinedSectionRef(oldRef),
+});
+
+/**
  * Untracked entries the working-tree selection collapses (generated
  * directories, the untracked-file cap) are not staged into the snapshot; keep
  * their existing summaries as combined placeholders.
@@ -581,7 +611,10 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
   const ref = getCombinedSectionRef(oldRef);
 
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const status = await readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef);
+    const [status, section] = await Promise.all([
+      readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef),
+      describeCombinedSection(repoRoot, snapshot, oldRef, source.headRef),
+    ]);
     const [state, placeholders] = await Promise.all([
       readComparisonState({
         launchPath,
@@ -591,7 +624,7 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
           blobCacheKeys: true,
           env: snapshot.env,
           literalPaths: true,
-          section: { kind: 'combined', ref },
+          section,
           showWhitespace: options.showWhitespace,
         },
         repoRoot,
@@ -617,9 +650,13 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
  * @param {(reader: {readSection: (request: DiffSectionContentRequest) => Promise<import('../../core/types.ts').DiffSection>; readImage: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>}) => Promise<T>} run
  */
 const withBranchWorkingTreeContent = async (launchPath, source, run) => {
-  const { oldRef, repoRoot } = await resolveBranchWorkingTreeComparison(launchPath, source);
+  const comparison = await resolveBranchWorkingTreeComparison(launchPath, source);
+  const { oldRef, repoRoot } = comparison;
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const status = await readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef);
+    const [status, section] = await Promise.all([
+      readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef),
+      describeCombinedSection(repoRoot, snapshot, oldRef, comparison.source.headRef),
+    ]);
     return run({
       readSection: (request) =>
         readComparisonSectionContent(
@@ -634,7 +671,7 @@ const withBranchWorkingTreeContent = async (launchPath, source, run) => {
             env: snapshot.env,
             force: request.force,
             literalPaths: true,
-            section: { kind: 'combined', ref: getCombinedSectionRef(oldRef) },
+            section,
             showWhitespace: request.showWhitespace,
           },
         ),

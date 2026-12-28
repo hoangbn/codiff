@@ -15,6 +15,7 @@ import {
   extractPatchHunks,
   filterPatchToHunkIds,
   getHunkOrdinal,
+  getHunkScope,
   getSectionWalkthroughHunks,
   isSyntheticWalkthroughHunk,
 } from './narrative-walkthrough-diff.js';
@@ -224,7 +225,7 @@ const getUncoveredWalkthroughSection = (
     return { hunkIds: uncoveredHunkIds, identity, section };
   }
 
-  const patch = filterPatchToHunkIds(section.patch, section.id, uncoveredHunkIds);
+  const patch = filterPatchToHunkIds(section.patch, getHunkScope(section), uncoveredHunkIds);
   return patch ? { hunkIds: uncoveredHunkIds, identity, section: { ...section, patch } } : null;
 };
 
@@ -397,9 +398,9 @@ export const resolveWalkthroughHunkRuns = (
     const previous = runs.at(-1);
     const previousHunk = previous?.hunks.at(-1);
     const previousOrdinal = previousHunk
-      ? getHunkOrdinal(resolved.section.id, previousHunk.id)
+      ? getHunkOrdinal(getHunkScope(resolved.section), previousHunk.id)
       : null;
-    const ordinal = getHunkOrdinal(resolved.section.id, hunk.id);
+    const ordinal = getHunkOrdinal(getHunkScope(resolved.section), hunk.id);
     // Pierre's scroll anchors assume source-order hunks within each diff item.
     // Split backward jumps to preserve narrative order and keep omitted PR
     // hunks between runs so either side can expand its own unchanged context.
@@ -490,7 +491,7 @@ export const focusChangedFileForHunks = (
     return null;
   }
 
-  const focusedPatch = filterPatchToHunkIds(section.patch, section.id, hunkIds);
+  const focusedPatch = filterPatchToHunkIds(section.patch, getHunkScope(section), hunkIds);
   if (!focusedPatch) {
     return null;
   }

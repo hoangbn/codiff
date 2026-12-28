@@ -26,7 +26,12 @@ const { createEmptyFileContent, readGitFiles } = require('./git-files.cjs');
  *   env?: NodeJS.ProcessEnv;
  *   force?: boolean;
  *   literalPaths?: boolean;
- *   section?: {kind: DiffSection['kind']; ref: string};
+ *   section?: {
+ *     headRef?: string;
+ *     kind: DiffSection['kind'];
+ *     pendingPaths?: ReadonlySet<string>;
+ *     ref: string;
+ *   };
  *   showWhitespace?: boolean;
  * }} ComparisonOptions
  */
@@ -171,16 +176,42 @@ const createComparisonFile = (ref, item, oldFile, newFile, patch, kind = 'commit
  * @param {ComparisonOptions} options
  * @param {string} [baseRef]
  */
-const createComparisonFileWithOptions = (newRef, item, oldFile, newFile, patch, options, baseRef) =>
-  createComparisonFile(
-    options.section?.ref ?? newRef,
+const createComparisonFileWithOptions = (
+  newRef,
+  item,
+  oldFile,
+  newFile,
+  patch,
+  options,
+  baseRef,
+) => {
+  const { section } = options;
+  const file = createComparisonFile(
+    section?.ref ?? newRef,
     item,
     oldFile,
     newFile,
     patch,
-    options.section?.kind,
+    section?.kind,
     baseRef,
   );
+  if (!section) {
+    return file;
+  }
+  // The section's id stays put while its file is edited, so comments keep their place.
+  // Hunk ids must not: they name the contents they were written for.
+  const { headRef, pendingPaths } = section;
+  const committed =
+    headRef &&
+    pendingPaths &&
+    !pendingPaths.has(item.path) &&
+    !(item.oldPath && pendingPaths.has(item.oldPath));
+  const hunkScopes = [
+    `${item.path}:${section.ref}:${newFile.object ?? 'deleted'}`,
+    ...(committed ? [`${item.path}:${headRef}`] : []),
+  ];
+  return { ...file, sections: [{ ...file.sections[0], hunkScopes }] };
+};
 
 /**
  * @param {Map<string, ReturnType<typeof createEmptyFileContent> | import('./common.cjs').FileContentResult>} oldFiles

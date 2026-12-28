@@ -164,6 +164,9 @@ const indexFiles = (files, hunkIdByAlias = new Map()) => {
     for (const section of file.sections || []) {
       for (const hunk of getSectionWalkthroughHunks(file, section)) {
         hunkById.set(hunk.id, hunk);
+        for (const scope of section.hunkScopes?.slice(1) ?? []) {
+          hunkById.set(`${scope}:h${hunk.index}`, hunk);
+        }
         if (isGeneratedWalkthroughFile(file)) {
           generatedHunkIds.add(hunk.id);
         }
