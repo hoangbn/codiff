@@ -796,7 +796,7 @@ const submitMergeRequestReview = async (launchPath, request) => {
   const mergeRequest = parseGitLabMergeRequestUrl(request.source.url);
   selectMergeRequestRemote(repoRoot, mergeRequest);
   const metadata = await readMergeRequestMetadata(repoRoot, mergeRequest);
-  const diffs = await readMergeRequestDiffs(repoRoot, mergeRequest);
+  const diffs = request.comments.length ? await readMergeRequestDiffs(repoRoot, mergeRequest) : [];
   for (const comment of request.comments) {
     const diff = diffs.find((candidate) => candidate.new_path === comment.filePath);
     await glabApi(

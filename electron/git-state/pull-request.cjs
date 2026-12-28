@@ -918,10 +918,17 @@ const createPullRequestSection = (pullRequest, file, patch, oldFile, newFile) =>
   // Expandable context can only be rendered when both sides' contents are present.
   const attemptedContent = oldFile != null && newFile != null;
 
+  const status = normalizePullRequestFileStatus(file.status);
+  // Without a recorded availability, a modification that reads empty on both
+  // sides means the content failed to load, not that both sides are empty.
+  const contentMissing =
+    (status === 'modified' || status === 'renamed') &&
+    !oldFile?.file?.contents &&
+    !newFile?.file?.contents;
   const requiredContentsAvailable =
     attemptedContent &&
-    (file.status === 'added' || oldFile.available !== false) &&
-    (file.status === 'removed' || newFile.available !== false);
+    (file.status === 'added' || (oldFile.available ?? !contentMissing)) &&
+    (file.status === 'removed' || (newFile.available ?? !contentMissing));
 
   if (requiredContentsAvailable && !patchBinary) {
     const summary =

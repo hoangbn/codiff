@@ -309,16 +309,29 @@ for (const provider of ['github', 'gitlab'] as const) {
               ],
       });
       await expect(read('missing.txt')).rejects.toThrow('could not load full contents');
-      await updateResponses({});
-      const prefix = provider === 'github' ? 'pull-requests' : 'merge-requests';
-      await git(repo, ['update-ref', '-d', `refs/codiff/${prefix}/42/head`]);
+      // GitHub reads immutable commits already in the clone, so only a missing one is unavailable.
+      const missingHead = 'f'.repeat(40);
+      await updateResponses(
+        provider === 'github'
+          ? { metadata: { base: { ref: 'main', sha: source.baseSha }, head: { sha: missingHead } } }
+          : {},
+      );
+      if (provider === 'gitlab') {
+        await git(repo, ['update-ref', '-d', 'refs/codiff/merge-requests/42/head']);
+      }
+      const current = provider === 'github' ? { ...source, headSha: missingHead } : source;
       await using _transportEnvironment = createTemporaryEnvironment({
         GIT_ALLOW_PROTOCOL: 'file',
       });
-      await expect(read('after.txt')).rejects.toThrow(
-        provider === 'github' ? 'could not resolve full contents' : /fatal:/,
-      );
-      const fallback = await readRepositoryState(repo, source);
+      await expect(
+        readDiffSectionContent(repo, {
+          force: true,
+          kind: 'pull-request',
+          path: 'after.txt',
+          source: current,
+        }),
+      ).rejects.toThrow(provider === 'github' ? 'could not resolve full contents' : /fatal:/);
+      const fallback = await readRepositoryState(repo, current);
       expect(fallback.files.every((file) => file.sections[0].summary?.canLoad === false)).toBe(
         true,
       );
