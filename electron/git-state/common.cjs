@@ -320,9 +320,6 @@ const validateRepositoryPath = (path) => {
   return normalized;
 };
 
-/** @param {string} path */
-const validateProviderPath = (path) => validateRepositoryPath(path);
-
 /** @param {string} repoRoot @param {string} path */
 const readFileStat = async (repoRoot, path) => {
   try {
@@ -910,6 +907,5 @@ module.exports = {
   readIndexImageFile,
   readWorkingTreeImageFile,
   summarizeContent,
-  validateProviderPath,
   validateRepositoryPath,
 };

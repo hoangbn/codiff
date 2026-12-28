@@ -11,7 +11,7 @@ const {
   git,
   gitOrEmpty,
   readGitImageFile,
-  validateProviderPath,
+  validateRepositoryPath,
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
 const {
@@ -431,7 +431,7 @@ const resolveMergeRequestContentRefs = async (repoRoot, mergeRequest, metadata) 
  * @returns {Promise<import('../../core/types.ts').DiffSection>}
  */
 const readMergeRequestSectionContent = async (launchPath, source, requestedPath, options = {}) => {
-  const path = validateProviderPath(requestedPath);
+  const path = validateRepositoryPath(requestedPath);
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const mergeRequest = parseGitLabMergeRequestUrl(source.url);
   selectMergeRequestRemote(repoRoot, mergeRequest);
@@ -823,7 +823,7 @@ const submitMergeRequestReview = async (launchPath, request) => {
 const readMergeRequestImageContent = async (launchPath, source, requestedPath) => {
   try {
     const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
-    const path = validateProviderPath(requestedPath);
+    const path = validateRepositoryPath(requestedPath);
     const mergeRequest = parseGitLabMergeRequestUrl(source.url);
     const metadata = await readMergeRequestMetadata(repoRoot, mergeRequest);
     assertProviderSnapshot(

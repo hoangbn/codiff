@@ -1,13 +1,13 @@
 // @ts-check
 
 const { z } = require('zod');
-const { validateProviderPath } = require('./common.cjs');
+const { validateRepositoryPath } = require('./common.cjs');
 
 // Revisions are passed to Git, so one must never read as an option.
 const shaSchema = z.string().regex(/^[^-\s]\S*$/);
 const pathSchema = z.string().refine((path) => {
   try {
-    return validateProviderPath(path) === path;
+    return validateRepositoryPath(path) === path;
   } catch {
     return false;
   }

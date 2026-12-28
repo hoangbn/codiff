@@ -524,7 +524,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
   const simulatedModule = {
     exports: {} as {
       readFileStat: (repoRoot: string, path: string) => Promise<unknown>;
-      validateProviderPath: (path: string) => string;
       validateRepositoryPath: (path: string) => string;
     },
   };
@@ -545,7 +544,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
     Buffer,
     process,
   });
-  expect(simulatedModule.exports.validateProviderPath('src/nested.txt')).toBe('src/nested.txt');
   expect(simulatedModule.exports.validateRepositoryPath('src/./nested.txt')).toBe('src/nested.txt');
   await simulatedModule.exports.readFileStat(
     String.raw`C:\repo`,
@@ -563,9 +561,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
     String.raw`\\server\share\outside.txt`,
   ]) {
     expect(() => simulatedModule.exports.validateRepositoryPath(path)).toThrow(
-      'Invalid repository path',
-    );
-    expect(() => simulatedModule.exports.validateProviderPath(path)).toThrow(
       'Invalid repository path',
     );
   }

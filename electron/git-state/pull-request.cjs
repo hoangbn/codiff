@@ -17,7 +17,7 @@ const {
   git,
   gitOrEmpty,
   summarizeContent,
-  validateProviderPath,
+  validateRepositoryPath,
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
 const {
@@ -1005,7 +1005,7 @@ const readProviderSectionContent = async (
  * @returns {Promise<import('../../core/types.ts').DiffSection>}
  */
 const readPullRequestSectionContent = async (launchPath, source, requestedPath, options = {}) => {
-  const path = validateProviderPath(requestedPath);
+  const path = validateRepositoryPath(requestedPath);
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const pullRequest = parseGitHubPullRequestUrl(source.url);
   const [metadata, files, diff] = await Promise.all([
@@ -1205,7 +1205,7 @@ const readPullRequestState = async (launchPath, source, inbox) => {
 const readPullRequestImageContent = async (launchPath, source, requestedPath) => {
   try {
     const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
-    const path = validateProviderPath(requestedPath);
+    const path = validateRepositoryPath(requestedPath);
     const pullRequest = parseGitHubPullRequestUrl(source.url);
 
     const [metadata, files] = await Promise.all([
@@ -1377,7 +1377,7 @@ const submitPullRequestReview = async (launchPath, request) => {
 const setPullRequestFileViewed = async (launchPath, request) => {
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const pullRequest = parseGitHubPullRequestUrl(request.source.url);
-  validateProviderPath(request.path);
+  validateRepositoryPath(request.path);
   if (typeof request.viewed !== 'boolean') {
     throw new Error('Expected a boolean file viewed state.');
   }
