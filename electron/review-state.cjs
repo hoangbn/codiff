@@ -212,7 +212,9 @@ const draftScope = ({ root, branch, source }) => {
     case 'working-tree':
       return digest(['draft-v1', root, source.type, checkout()]);
     case 'branch-working-tree':
-      return digest(['draft-v1', root, source.type, checkout(), source.ref]);
+      // The terminal splits a branch review into committed, staged and unstaged sections.
+      // This app shows one combined section, so neither can place the other's comments.
+      return digest(['draft-v1', root, 'branch-combined', checkout(), source.ref]);
   }
 };
 
