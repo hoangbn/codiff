@@ -415,7 +415,10 @@ test('a reopened branch review includes new commits without replacing its walkth
   const walkthrough = join(dir.path, 'tour.json');
   await writeFile(
     walkthrough,
-    JSON.stringify(tour(`value.txt:${git('rev-parse', 'HEAD').toString().trim()}:h1`)),
+    // Fork: a branch review has one combined section, scoped by its merge base.
+    JSON.stringify(
+      tour(`value.txt:combined:${git('merge-base', 'main', 'HEAD').toString().trim()}:h1`),
+    ),
   );
   const called = join(dir.path, 'called');
   const pi = await writeCli(
@@ -438,9 +441,10 @@ test('a reopened branch review includes new commits without replacing its walkth
   const reopened = await panel.connect();
   const state = await reopened<RepositoryState>('getRepositoryState');
   expect(state.files.map(({ path }) => path).toSorted()).toEqual(['later.txt', 'value.txt']);
+  // Fork: the merge base has not moved, so the walkthrough still fits its hunks.
   expect(await reopened('getNarrativeWalkthrough', state.source)).toMatchObject({
-    reason: 'The code has changed. Ask your agent for a new walkthrough.',
-    status: 'unavailable',
+    status: 'ready',
+    walkthrough: { title: 'Mock tour' },
   });
   await expect(readFile(called)).rejects.toThrow('ENOENT');
 }, 15_000);

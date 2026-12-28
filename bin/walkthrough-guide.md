@@ -92,6 +92,9 @@ The `<scope>` segment depends on which diff you anchored against:
   40-character SHA from `git merge-base <branch> HEAD`, not `HEAD` or the target
   branch's tip. Each file has one base-to-current section; ordinary local edits
   preserve its scope id. For example: `src/app.ts:combined:<merge-base SHA>:h1`.
+  This applies to the desktop app and `--web`. In the terminal (`--tui` or `--check`), a
+  branch review keeps separate scopes: the full `HEAD` SHA for committed hunks, then
+  `staged` and `unstaged`.
 - `pull-request:<number>` — a pull request.
 - `<commit SHA>` — historical targets: a single commit, a committed-only branch
   comparison, or a ref range. This is always the **full 40-character SHA of the diff's new (head) side**,
