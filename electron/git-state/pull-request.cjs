@@ -20,13 +20,10 @@ const {
   validateRepositoryPath,
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
-const {
-  areCommitIds,
-  assertProviderSnapshot,
-  githubFilesSchema,
-  githubMetadataSchema,
-} = require('./provider-validation.cjs');
 const { parseReviewRemotes, parseReviewUrl } = require('../review-source.cjs');
+
+// Loaded on use, so reading a local repository needs no installed packages.
+const providerValidation = () => require('./provider-validation.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').ChangedFile} ChangedFile
@@ -351,7 +348,7 @@ const ghApiBuffer = async (repoRoot, args) => {
 
 /** @param {string} repoRoot @param {PullRequestReference} pullRequest @returns {Promise<GitHubPullRequestMetadata>} */
 const readPullRequestMetadata = async (repoRoot, pullRequest) =>
-  githubMetadataSchema.parse(
+  providerValidation().githubMetadataSchema.parse(
     JSON.parse(
       await ghApi(repoRoot, [
         '-H',
@@ -363,7 +360,7 @@ const readPullRequestMetadata = async (repoRoot, pullRequest) =>
 
 /** @param {string} repoRoot @param {PullRequestReference} pullRequest @returns {Promise<Array<GitHubPullRequestFile>>} */
 const readPullRequestFiles = async (repoRoot, pullRequest) => {
-  const pages = githubFilesSchema.parse(
+  const pages = providerValidation().githubFilesSchema.parse(
     JSON.parse(
       await ghApi(repoRoot, [
         '--paginate',
@@ -691,11 +688,11 @@ const listPullRequestHistory = async (launchPath, source, limit = 200, context) 
   if (!pinned) {
     const metadata = await readPullRequestMetadata(repoRoot, pullRequest);
     const snapshot = { baseSha: metadata.base?.sha, headSha: metadata.head?.sha };
-    if (context) assertProviderSnapshot(source, snapshot, 'GitHub');
+    if (context) providerValidation().assertProviderSnapshot(source, snapshot, 'GitHub');
     const commits = await readPullRequestCommits(repoRoot, pullRequest);
     if (context) {
       const current = await readPullRequestMetadata(repoRoot, pullRequest);
-      assertProviderSnapshot(
+      providerValidation().assertProviderSnapshot(
         snapshot,
         { baseSha: current.base?.sha, headSha: current.head?.sha },
         'GitHub',
@@ -855,7 +852,7 @@ const resolvePullRequestContentRefs = async (repoRoot, pullRequest, metadata, se
   const baseRef = `refs/codiff/pull-requests/${pullRequest.number}/base`;
   const headSha = metadata.head?.sha;
   const baseSha = metadata.base?.sha;
-  if (!areCommitIds([headSha, baseSha])) {
+  if (!providerValidation().areCommitIds([headSha, baseSha])) {
     return null;
   }
   // Other PRs, a regular fetch or an earlier review may have already
@@ -1020,7 +1017,7 @@ const readPullRequestSectionContent = async (launchPath, source, requestedPath, 
     readPullRequestDiff(repoRoot, pullRequest),
   ]);
   const snapshot = { baseSha: metadata.base?.sha, headSha: metadata.head?.sha };
-  assertProviderSnapshot(source, snapshot, 'GitHub');
+  providerValidation().assertProviderSnapshot(source, snapshot, 'GitHub');
   const file = files.find((candidate) => candidate.filename === path);
   if (!file) {
     throw new Error('File is not part of this pull request.');
@@ -1044,7 +1041,7 @@ const readPullRequestSectionContent = async (launchPath, source, requestedPath, 
     'pull request',
   );
   const current = await readPullRequestMetadata(repoRoot, pullRequest);
-  assertProviderSnapshot(
+  providerValidation().assertProviderSnapshot(
     snapshot,
     { baseSha: current.base?.sha, headSha: current.head?.sha },
     'GitHub',
@@ -1218,7 +1215,7 @@ const readPullRequestImageContent = async (launchPath, source, requestedPath) =>
       readPullRequestMetadata(repoRoot, pullRequest),
       readPullRequestFiles(repoRoot, pullRequest),
     ]);
-    assertProviderSnapshot(
+    providerValidation().assertProviderSnapshot(
       source,
       { baseSha: metadata.base?.sha, headSha: metadata.head?.sha },
       'GitHub',

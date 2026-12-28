@@ -20,13 +20,10 @@ const {
   normalizeGitHubCommit,
   readProviderSectionContent,
 } = require('./pull-request.cjs');
-const {
-  areCommitIds,
-  assertProviderSnapshot,
-  gitlabDiffsSchema,
-  gitlabMetadataSchema,
-} = require('./provider-validation.cjs');
 const { parseReviewUrl, readReviewRemotes } = require('../review-source.cjs');
+
+// Loaded on use, so reading a local repository needs no installed packages.
+const providerValidation = () => require('./provider-validation.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').ChangedFile} ChangedFile
@@ -238,13 +235,13 @@ const selectMergeRequestRemote = (repoRoot, mergeRequest) => {
 
 /** @param {string} repoRoot @param {ReturnType<typeof parseGitLabMergeRequestUrl>} mergeRequest */
 const readMergeRequestMetadata = async (repoRoot, mergeRequest) =>
-  gitlabMetadataSchema.parse(
+  providerValidation().gitlabMetadataSchema.parse(
     JSON.parse(await glabApi(repoRoot, mergeRequest, [mergeRequestEndpoint(mergeRequest)])),
   );
 
 /** @param {string} repoRoot @param {ReturnType<typeof parseGitLabMergeRequestUrl>} mergeRequest */
 const readMergeRequestDiffs = async (repoRoot, mergeRequest) =>
-  gitlabDiffsSchema.parse(
+  providerValidation().gitlabDiffsSchema.parse(
     parseGlabJsonPages(
       await glabApi(repoRoot, mergeRequest, [
         '--paginate',
@@ -391,7 +388,7 @@ const fetchMergeRequestRefs = (repoRoot, remote, mergeRequest, metadata) =>
 
 /** @param {string} repoRoot @param {any} mergeRequest @param {any} metadata */
 const resolveMergeRequestContentRefs = async (repoRoot, mergeRequest, metadata) => {
-  if (!areCommitIds([metadata.sha, metadata.diff_refs?.base_sha])) {
+  if (!providerValidation().areCommitIds([metadata.sha, metadata.diff_refs?.base_sha])) {
     return null;
   }
   const head = `refs/codiff/merge-requests/${mergeRequest.number}/head`;
@@ -446,7 +443,7 @@ const readMergeRequestSectionContent = async (launchPath, source, requestedPath,
     readMergeRequestDiffs(repoRoot, mergeRequest),
   ]);
   const snapshot = { baseSha: metadata.diff_refs?.base_sha, headSha: metadata.sha };
-  assertProviderSnapshot(source, snapshot, 'GitLab');
+  providerValidation().assertProviderSnapshot(source, snapshot, 'GitLab');
   const rawDiff = diffs.find((candidate) => candidate.new_path === path);
   if (!rawDiff) {
     throw new Error('File is not part of this merge request.');
@@ -468,7 +465,7 @@ const readMergeRequestSectionContent = async (launchPath, source, requestedPath,
     'merge request',
   );
   const current = await readMergeRequestMetadata(repoRoot, mergeRequest);
-  assertProviderSnapshot(
+  providerValidation().assertProviderSnapshot(
     snapshot,
     { baseSha: current.diff_refs?.base_sha, headSha: current.sha },
     'GitLab',
@@ -603,7 +600,7 @@ const listMergeRequestHistory = async (launchPath, source, limit = 200, context)
       baseSha: metadata.diff_refs?.base_sha,
       headSha: metadata.diff_refs?.head_sha || metadata.sha,
     };
-    if (context) assertProviderSnapshot(source, snapshot, 'GitLab');
+    if (context) providerValidation().assertProviderSnapshot(source, snapshot, 'GitLab');
     const commits = parseGlabJsonPages(
       await glabApi(repoRoot, mergeRequest, [
         '--paginate',
@@ -612,7 +609,7 @@ const listMergeRequestHistory = async (launchPath, source, limit = 200, context)
     );
     if (context) {
       const current = await readMergeRequestMetadata(repoRoot, mergeRequest);
-      assertProviderSnapshot(
+      providerValidation().assertProviderSnapshot(
         snapshot,
         {
           baseSha: current.diff_refs?.base_sha,
@@ -832,7 +829,7 @@ const readMergeRequestImageContent = async (launchPath, source, requestedPath) =
     const path = validateRepositoryPath(requestedPath);
     const mergeRequest = parseGitLabMergeRequestUrl(source.url);
     const metadata = await readMergeRequestMetadata(repoRoot, mergeRequest);
-    assertProviderSnapshot(
+    providerValidation().assertProviderSnapshot(
       source,
       { baseSha: metadata.diff_refs?.base_sha, headSha: metadata.sha },
       'GitLab',
