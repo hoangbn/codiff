@@ -6,7 +6,11 @@ diff. The diff content itself is not embedded. Codiff computes the diff from the
 resolves hunk ids on load, and renders the real current diff.
 
 Write the JSON document to a **temporary file outside the repository** and pass it to
-Codiff with `--walkthrough-file`.
+Codiff with `--walkthrough-file`. The terminal also accepts `--check` to verify the file
+against the selected target without opening a review. The bundled skill launcher opens a review pane when configured in Rex. Otherwise, it opens the app
+when its input or output is redirected. In an interactive terminal it uses the configured interface.
+
+For a local browser panel, use `codiff --web --walkthrough-file <file> [target] [repository]` instead of sharing. Keep the process running and open its private loopback URL. Comments the user sends arrive in the Codex or Claude Code conversation that started it. Elsewhere they are printed as `feedback` JSON lines. The panel accepts local Git targets and does not offer commits.
 
 Default to the **staged** diff (`git diff --staged`). If the user named a target, use that:
 a commit, branch, pull request, ref range, or repository path. If nothing is staged, fall back
@@ -83,20 +87,27 @@ The `<scope>` segment depends on which diff you anchored against:
 
 - `staged` — the staged diff (`git diff --staged`).
 - `unstaged` — the working-tree diff (`git diff`).
-- `combined:<merge-base SHA>` — the cumulative `branch+` / “All changes vs main”
-  diff, including the default branch target (`codiff <branch>`). Use the full
-  40-character SHA from `git merge-base <branch> HEAD`, not `HEAD` or the target
-  branch's tip. Each file has one base-to-current section; ordinary local edits
-  preserve its scope id. For example: `src/app.ts:combined:<merge-base SHA>:h1`.
 - `pull-request:<number>` — a pull request.
-- `<commit SHA>` — historical targets: a single commit, a committed-only branch
-  comparison, or a ref range. This is always the **full 40-character SHA of the diff's new (head) side**,
+- `<commit SHA>` — every commit-like target: a single commit, a branch comparison, or a
+  ref range. This is always the **full 40-character SHA of the diff's new (head) side**,
   resolved with `git rev-parse` — never a ref name or a `branch:`/`range:` prefix:
-  - single commit (`codiff <commit-ref>`): the resolved commit SHA.
-  - committed-only in-app branch comparison (`branch-diff` source): the resolved
-    **`HEAD`** SHA, _not_ `<branch>`. `codiff <branch>` always uses the combined
-    scope, even when the working tree is clean.
+  - single commit (`codiff <ref>`): the resolved commit SHA.
+  - branch comparison (`codiff <branch>` — current branch vs `<branch>`): the resolved
+    **`HEAD`** SHA, _not_ `<branch>`.
   - ref range (`codiff base..head` or `base...head`): the resolved SHA of `head`.
+- A branch review (`codiff <branch>`, or "All changes vs main" in the app) also
+  covers uncommitted changes:
+  - a file without uncommitted changes: the `HEAD` SHA above.
+  - a file with uncommitted changes, in the app, `--web`, and `--share`:
+    `combined:<merge-base SHA>:<blob>`. Use the full SHAs from `git merge-base <branch> HEAD`
+    and `git hash-object -- <file>`, or `deleted` for a removed file. For a symlink, hash its
+    target instead with `printf '%s' "$(readlink -- <file>)" | git hash-object --stdin`. For
+    example: `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. If Git calls the change a rename,
+    add `:renamed:<old path>` after the blob. If a file became a link or a link became a file,
+    add `:type-changed` after the blob. Editing the file changes its blob, so update its hunk
+    ids after further edits.
+  - a file with uncommitted changes, in the terminal (`--tui` or `--check`): separate `HEAD`
+    SHA, `staged`, and `unstaged` scopes.
 
 ## Validation
 

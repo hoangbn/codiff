@@ -1,0 +1,26 @@
+query ($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+  viewer {
+    login
+  }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $endCursor) {
+        nodes {
+          id
+          isResolved
+          viewerCanResolve
+          viewerCanReply
+          comments(first: 1) {
+            nodes {
+              databaseId
+            }
+          }
+        }
+        pageInfo {
+          endCursor
+          hasNextPage
+        }
+      }
+    }
+  }
+}

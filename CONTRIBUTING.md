@@ -29,7 +29,7 @@ for inspiring this policy.
 
 ## Requirements
 
-Codiff uses Node.js 24.21.0 or later, pnpm 12, and
+Codiff uses Node.js 24.22.0 or later on the 24.x line, or 26.12.0 or later, pnpm 12, and
 [Vite+](https://viteplus.dev/). Install Vite+ before working in the repository.
 
 You will also need Git. The native application requires a platform supported by
@@ -70,13 +70,30 @@ vp run electron
 Changes to `core/`, Electron code, or CLI behavior should include focused tests
 under the corresponding `__tests__` directory.
 
+### Desktop data
+
+Each window creates one client-only Fate client in `core/app/data/Provider.tsx`.
+Register desktop records and mutations in `core/app/data/`. Read only the
+fields a component needs with a Fate view. Keep focus, open panels, and other
+transient interactions in React. Desktop schema changes need no code generation.
+
+Inbox and Review share a pull request keyed by owner, repository, and number.
+Use the latest record for status and the revision keyed by head SHA for findings
+and feedback. A push must leave the open diff and draft on the reviewed commit.
+
+Rust owns the Inbox SQLite database. Electron watches for commits and snooze
+deadlines, shares one read across windows, and signals visible renderers to
+refresh. Send changes through the typed IPC bridge. Local actions can use
+optimistic mutations with rollback. Wait for confirmation before updating a
+GitHub review or merge.
+
 ## Public Web Service
 
 The public service is a Cloudflare Worker backed by D1, R2, and a Durable
 Object. Wrangler provides local versions of these bindings, so ordinary web
 development does not require a Cloudflare account.
 
-Public plan and walkthrough shares are unlisted. Creating a share requires a
+Public walkthrough shares are unlisted. Creating a share requires a
 GitHub-authenticated account, while reading a share only requires its
 unguessable URL.
 
@@ -148,13 +165,6 @@ CODIFF_SHARE_SERVER_URL=http://localhost:6002 \
 
 The command opens the GitHub sign-in and claim page, uploads the walkthrough
 after authentication, and prints the local share URL.
-
-To test a plan:
-
-```bash
-CODIFF_SHARE_SERVER_URL=http://localhost:6002 \
-  node ./bin/codiff.js --plan ./plan.md --share --public
-```
 
 Use `--public` for this workflow even if your Git email would normally route to
 another Codiff service.
@@ -245,3 +255,11 @@ vp test path/to/file.test.ts
 
 For UI changes, test the affected desktop or web workflow and include
 screenshots in the pull request when they help reviewers verify the result.
+
+## npm releases
+
+Keep the versions in `core/package.json` and `service/package.json` aligned with
+the app and CLI. After the [app workflow](.github/workflows/build-app.yml)
+publishes a GitHub release, it publishes `@nkzw/codiff-core` and
+`@nkzw/codiff-service` from the tagged source using npm trusted publishing.
+Platform-only rebuilds skip npm. If publishing fails, rerun the failed job.

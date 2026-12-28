@@ -11,7 +11,7 @@ const {
   git,
   gitOrEmpty,
   readGitImageFile,
-  validateProviderPath,
+  validateRepositoryPath,
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
 const {
@@ -20,12 +20,10 @@ const {
   normalizeGitHubCommit,
   readProviderSectionContent,
 } = require('./pull-request.cjs');
-const {
-  assertProviderSnapshot,
-  gitlabDiffsSchema,
-  gitlabMetadataSchema,
-} = require('./provider-validation.cjs');
 const { parseReviewUrl, readReviewRemotes } = require('../review-source.cjs');
+
+// Loaded on use, so reading a local repository needs no installed packages.
+const providerValidation = () => require('./provider-validation.cjs');
 
 /**
  * @typedef {import('../../core/types.ts').ChangedFile} ChangedFile
@@ -141,6 +139,8 @@ const glabApi = async (repoRoot, mergeRequest, args, input) => {
         );
       }
     });
+    // A command that exits early closes this pipe, and the close handler reports why.
+    child.stdin.on('error', () => {});
     child.stdin.end(input == null ? undefined : JSON.stringify(input));
   });
 };
@@ -235,13 +235,13 @@ const selectMergeRequestRemote = (repoRoot, mergeRequest) => {
 
 /** @param {string} repoRoot @param {ReturnType<typeof parseGitLabMergeRequestUrl>} mergeRequest */
 const readMergeRequestMetadata = async (repoRoot, mergeRequest) =>
-  gitlabMetadataSchema.parse(
+  providerValidation().gitlabMetadataSchema.parse(
     JSON.parse(await glabApi(repoRoot, mergeRequest, [mergeRequestEndpoint(mergeRequest)])),
   );
 
 /** @param {string} repoRoot @param {ReturnType<typeof parseGitLabMergeRequestUrl>} mergeRequest */
 const readMergeRequestDiffs = async (repoRoot, mergeRequest) =>
-  gitlabDiffsSchema.parse(
+  providerValidation().gitlabDiffsSchema.parse(
     parseGlabJsonPages(
       await glabApi(repoRoot, mergeRequest, [
         '--paginate',
@@ -388,6 +388,9 @@ const fetchMergeRequestRefs = (repoRoot, remote, mergeRequest, metadata) =>
 
 /** @param {string} repoRoot @param {any} mergeRequest @param {any} metadata */
 const resolveMergeRequestContentRefs = async (repoRoot, mergeRequest, metadata) => {
+  if (!providerValidation().areCommitIds([metadata.sha, metadata.diff_refs?.base_sha])) {
+    return null;
+  }
   const head = `refs/codiff/merge-requests/${mergeRequest.number}/head`;
   const base = `refs/codiff/merge-requests/${mergeRequest.number}/base`;
   let localHead = (
@@ -431,7 +434,7 @@ const resolveMergeRequestContentRefs = async (repoRoot, mergeRequest, metadata) 
  * @returns {Promise<import('../../core/types.ts').DiffSection>}
  */
 const readMergeRequestSectionContent = async (launchPath, source, requestedPath, options = {}) => {
-  const path = validateProviderPath(requestedPath);
+  const path = validateRepositoryPath(requestedPath);
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const mergeRequest = parseGitLabMergeRequestUrl(source.url);
   selectMergeRequestRemote(repoRoot, mergeRequest);
@@ -440,7 +443,7 @@ const readMergeRequestSectionContent = async (launchPath, source, requestedPath,
     readMergeRequestDiffs(repoRoot, mergeRequest),
   ]);
   const snapshot = { baseSha: metadata.diff_refs?.base_sha, headSha: metadata.sha };
-  assertProviderSnapshot(source, snapshot, 'GitLab');
+  providerValidation().assertProviderSnapshot(source, snapshot, 'GitLab');
   const rawDiff = diffs.find((candidate) => candidate.new_path === path);
   if (!rawDiff) {
     throw new Error('File is not part of this merge request.');
@@ -462,7 +465,7 @@ const readMergeRequestSectionContent = async (launchPath, source, requestedPath,
     'merge request',
   );
   const current = await readMergeRequestMetadata(repoRoot, mergeRequest);
-  assertProviderSnapshot(
+  providerValidation().assertProviderSnapshot(
     snapshot,
     { baseSha: current.diff_refs?.base_sha, headSha: current.sha },
     'GitLab',
@@ -597,7 +600,7 @@ const listMergeRequestHistory = async (launchPath, source, limit = 200, context)
       baseSha: metadata.diff_refs?.base_sha,
       headSha: metadata.diff_refs?.head_sha || metadata.sha,
     };
-    if (context) assertProviderSnapshot(source, snapshot, 'GitLab');
+    if (context) providerValidation().assertProviderSnapshot(source, snapshot, 'GitLab');
     const commits = parseGlabJsonPages(
       await glabApi(repoRoot, mergeRequest, [
         '--paginate',
@@ -606,7 +609,7 @@ const listMergeRequestHistory = async (launchPath, source, limit = 200, context)
     );
     if (context) {
       const current = await readMergeRequestMetadata(repoRoot, mergeRequest);
-      assertProviderSnapshot(
+      providerValidation().assertProviderSnapshot(
         snapshot,
         {
           baseSha: current.diff_refs?.base_sha,
@@ -796,7 +799,7 @@ const submitMergeRequestReview = async (launchPath, request) => {
   const mergeRequest = parseGitLabMergeRequestUrl(request.source.url);
   selectMergeRequestRemote(repoRoot, mergeRequest);
   const metadata = await readMergeRequestMetadata(repoRoot, mergeRequest);
-  const diffs = await readMergeRequestDiffs(repoRoot, mergeRequest);
+  const diffs = request.comments.length ? await readMergeRequestDiffs(repoRoot, mergeRequest) : [];
   for (const comment of request.comments) {
     const diff = diffs.find((candidate) => candidate.new_path === comment.filePath);
     await glabApi(
@@ -823,10 +826,10 @@ const submitMergeRequestReview = async (launchPath, request) => {
 const readMergeRequestImageContent = async (launchPath, source, requestedPath) => {
   try {
     const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
-    const path = validateProviderPath(requestedPath);
+    const path = validateRepositoryPath(requestedPath);
     const mergeRequest = parseGitLabMergeRequestUrl(source.url);
     const metadata = await readMergeRequestMetadata(repoRoot, mergeRequest);
-    assertProviderSnapshot(
+    providerValidation().assertProviderSnapshot(
       source,
       { baseSha: metadata.diff_refs?.base_sha, headSha: metadata.sha },
       'GitLab',

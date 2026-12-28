@@ -1,5 +1,2 @@
 packages:
   - .
-allowBuilds:
-  '@nkzw/mdx-editor': true
-  esbuild: true

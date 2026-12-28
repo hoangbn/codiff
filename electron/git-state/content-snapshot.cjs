@@ -3,6 +3,7 @@
 const { constants, promises: fs } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const {
+  batchForCommandLine,
   createSection,
   getImageMimeType,
   git,
@@ -12,6 +13,7 @@ const {
   validateRepositoryPath,
 } = require('./common.cjs');
 const { withBranchSnapshot } = require('./branch-snapshot.cjs');
+const { readObjectBatches, readObjectSizes } = require('./git-files.cjs');
 const { readComparisonImageContent, readComparisonSectionContent } = require('./comparison.cjs');
 const workingTree = require('./working-tree.cjs');
 
@@ -102,7 +104,15 @@ const captureRepositoryContent = async (state, directory) => {
   // Resolve hierarchy, macros, index fallback and info/global attributes now.
   // Exact path rules in info/attributes take precedence over mutable inputs.
   const attributes = paths.length
-    ? (await git(state.root, ['check-attr', '-z', '--all', '--', ...paths])).split('\0')
+    ? (
+        await gitBufferWithInput(
+          state.root,
+          ['check-attr', '-z', '--all', '--stdin'],
+          `${paths.join('\0')}\0`,
+        )
+      )
+        .toString('utf8')
+        .split('\0')
     : [];
   const rules = [];
   const externalPaths = new Set();
@@ -158,41 +168,96 @@ const captureRepositoryContent = async (state, directory) => {
     const path = nativePatches.get(patchKey(request));
     return path ? JSON.parse(await fs.readFile(path, 'utf8')) : undefined;
   };
-  /** @type {Map<string, string>} */
-  const imported = new Map();
+  /** @type {Set<string>} */
+  const imported = new Set();
+  /** @param {string} repo @param {ReadonlyArray<string>} args @param {NodeJS.ProcessEnv} [sourceEnv] */
+  const listPaths = async (repo, args, sourceEnv) => {
+    /** @type {Array<string>} */
+    const records = [];
+    for (const batch of batchForCommandLine(paths, (path) => [path])) {
+      const raw = await git(repo, [...args, '--', ...batch.map((path) => `:(literal)${path}`)], {
+        env: sourceEnv,
+      });
+      // A path also matches everything beneath it, which other batches may ask for.
+      const asked = new Set(batch);
+      records.push(
+        ...raw.split('\0').filter((record) => asked.has(record.slice(record.indexOf('\t') + 1))),
+      );
+    }
+    return records;
+  };
   const oversized = new Set();
   /** @type {Map<string, import('../../core/types.ts').DiffImageContentResult>} */
   const unavailableImages = new Map();
-  /** @param {string} repo @param {string} raw @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
-  const importEntries = async (repo, raw, tree, sourceEnv) => {
-    const records = [];
-    for (const record of raw.split('\0').filter(Boolean)) {
-      const tab = record.indexOf('\t');
-      const path = record.slice(tab + 1);
-      const [mode, second, third] = record.slice(0, tab).split(' ');
-      const object = tree ? third : second;
-      const stage = tree ? '0' : third;
-      if (!paths.includes(path) || (tree ? second !== 'blob' : mode === '160000')) continue;
-      const size = Number((await git(repo, ['cat-file', '-s', object], { env: sourceEnv })).trim());
-      if (size > IMAGE_FILE_LIMIT) {
-        oversized.add(path);
-        continue;
+  /**
+   * Copy blobs into the private repository. It uses the source's object format, so ids match.
+   * @param {string} repo
+   * @param {ReadonlyArray<{object: string; size: number}>} objects
+   * @param {NodeJS.ProcessEnv} [sourceEnv]
+   */
+  const importObjects = async (repo, objects, sourceEnv) => {
+    for await (const contents of readObjectBatches(repo, objects, sourceEnv)) {
+      await gitBufferWithInput(
+        worktree,
+        ['fast-import', '--quiet'],
+        Buffer.concat(
+          [...contents.values()].flatMap((bytes) => [
+            Buffer.from(`blob\ndata ${bytes.length}\n`),
+            bytes,
+            Buffer.from('\n'),
+          ]),
+        ),
+        { env },
+      );
+      for (const object of contents.keys()) {
+        imported.add(object);
       }
-      let retained = imported.get(object);
-      if (!retained) {
-        const bytes = await gitBufferWithInput(repo, ['cat-file', 'blob', object], '', {
-          env: sourceEnv,
-        });
-        retained = (
-          await gitBufferWithInput(worktree, ['hash-object', '-w', '--stdin'], bytes, { env })
-        )
-          .toString()
-          .trim();
-        imported.set(object, retained);
-      }
-      records.push(`${mode} ${retained} ${stage}\t${path}\0`);
     }
-    return records.join('');
+  };
+  /** @param {string} repo @param {ReadonlyArray<string>} records @param {boolean} tree @param {NodeJS.ProcessEnv} [sourceEnv] */
+  const importEntries = async (repo, records, tree, sourceEnv) => {
+    const entries = records
+      .map((record) => {
+        const tab = record.indexOf('\t');
+        const [mode, second, third] = record.slice(0, tab).split(' ');
+        return {
+          isBlob: tree ? second === 'blob' : mode !== '160000',
+          mode,
+          object: tree ? third : second,
+          path: record.slice(tab + 1),
+          stage: tree ? '0' : third,
+        };
+      })
+      .filter(({ isBlob }) => isBlob);
+    const sizes = await readObjectSizes(
+      repo,
+      entries.map(({ object }) => object),
+      sourceEnv,
+    );
+    /** @param {string} object */
+    const isOversized = (object) => (sizes.get(object)?.size ?? 0) > IMAGE_FILE_LIMIT;
+    await importObjects(
+      repo,
+      [...sizes]
+        .filter(([object]) => !isOversized(object) && !imported.has(object))
+        .map(([object, { size }]) => ({ object, size })),
+      sourceEnv,
+    );
+    const unreadable = entries.find(({ object }) => !isOversized(object) && !imported.has(object));
+    if (unreadable) {
+      // A batch does not say why it skipped an object, so ask about that one alone.
+      await git(repo, ['cat-file', '-s', unreadable.object], { env: sourceEnv });
+      await git(repo, ['cat-file', 'blob', unreadable.object], { env: sourceEnv });
+      throw new Error(`Git could not read ${unreadable.path}.`);
+    }
+    return entries
+      .filter(({ object, path }) => {
+        if (!isOversized(object)) return true;
+        oversized.add(path);
+        return false;
+      })
+      .map(({ mode, object, path, stage }) => `${mode} ${object} ${stage}\t${path}\0`)
+      .join('');
   };
   /** @param {string} records */
   const writeIndex = async (records) => {
@@ -202,20 +267,19 @@ const captureRepositoryContent = async (state, directory) => {
   };
   /** @param {string} repo @param {string} ref @param {NodeJS.ProcessEnv} [sourceEnv] */
   const retainTree = async (repo, ref, sourceEnv) => {
-    const raw = paths.length
-      ? await git(
-          repo,
-          ['ls-tree', '-rz', ref, '--', ...paths.map((path) => `:(literal)${path}`)],
-          { env: sourceEnv },
-        )
-      : '';
-    await writeIndex(await importEntries(repo, raw, true, sourceEnv));
+    const entries = await listPaths(repo, ['ls-tree', '-rz', ref], sourceEnv);
+    await writeIndex(await importEntries(repo, entries, true, sourceEnv));
     return (await git(worktree, ['write-tree'], { env })).trim();
   };
   const source = state.source;
   if (source.type === 'branch-working-tree') {
     if (!source.baseRef) throw new Error('The combined comparison must have a resolved base.');
     const oldRef = source.baseRef;
+    const combinedSection = {
+      hunkScopes: new Map(files.map((file) => [file.path, file.sections[0].hunkScopes])),
+      kind: /** @type {const} */ ('combined'),
+      ref: `combined:${oldRef}`,
+    };
     const retained = await withBranchSnapshot(state.root, async (snapshot) => {
       await captureNativePatches((request) =>
         readComparisonSectionContent(
@@ -230,7 +294,7 @@ const captureRepositoryContent = async (state, directory) => {
             force: request.force,
             showWhitespace: request.showWhitespace,
             literalPaths: true,
-            section: { kind: 'combined', ref: `combined:${oldRef}` },
+            section: combinedSection,
           },
         ),
       );
@@ -263,7 +327,7 @@ const captureRepositoryContent = async (state, directory) => {
             showWhitespace: request.showWhitespace,
             literalPaths: true,
             blobCacheKeys: true,
-            section: { kind: 'combined', ref: `combined:${oldRef}` },
+            section: combinedSection,
           },
         );
         const patch = section.loadState === 'ready' ? await readNativePatch(request) : undefined;
@@ -285,9 +349,9 @@ const captureRepositoryContent = async (state, directory) => {
   }
   const originalItems = new Map(
     externalPaths.size
-      ? parseStatus(await git(state.root, ['status', '--porcelain=v1', '-z', '-uno'])).map(
-          (item) => [item.path, item],
-        )
+      ? parseStatus(
+          await git(state.root, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno']),
+        ).map((item) => [item.path, item])
       : [],
   );
   await captureNativePatches((request) =>
@@ -305,15 +369,7 @@ const captureRepositoryContent = async (state, directory) => {
     ).trim();
     await git(worktree, ['update-ref', 'HEAD', commit], { env });
   }
-  const index = paths.length
-    ? await git(state.root, [
-        'ls-files',
-        '--stage',
-        '-z',
-        '--',
-        ...paths.map((path) => `:(literal)${path}`),
-      ])
-    : '';
+  const index = await listPaths(state.root, ['ls-files', '--stage', '-z']);
   await writeIndex(await importEntries(state.root, index, false));
   for (const file of files) {
     const original = join(state.root, file.path);

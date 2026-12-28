@@ -2,13 +2,13 @@ import { execFile } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import {
-  type DiffImageContentRequest,
-  type DiffImageContentResult,
-  type DiffSection,
-  type DiffSectionContentRequest,
-  type RepositoryState,
-  type ReviewSource,
+import type {
+  DiffImageContentRequest,
+  DiffImageContentResult,
+  DiffSection,
+  DiffSectionContentRequest,
+  RepositoryState,
+  ReviewSource,
 } from '../../types.ts';
 import { getGitTestEnvironmentForSubprocess, withGitTestEnvironment } from './git.ts';
 import { createTemporaryDirectory } from './resources.ts';

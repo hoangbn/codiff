@@ -74,9 +74,10 @@ test('reads base...head and base..head positionals as a range source', async () 
     type: 'range',
   });
 
-  expect(readCommandLine(['codiff', 'nope...nada', directory.path]).launchOptions.source).toEqual({
+  // One resolved endpoint means a range was intended, so it must fail rather than fall back.
+  expect(readCommandLine(['codiff', 'nope...head', directory.path]).launchOptions.source).toEqual({
     base: 'nope',
-    head: 'nada',
+    head: 'head',
     symmetric: true,
     type: 'range',
   });

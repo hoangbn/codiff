@@ -58,7 +58,12 @@ export function useReviewCommentDrafts({
         return current == null ? current : null;
       }
 
-      const body = comment.body.trim().length > 0 ? 'pending' : '';
+      // Web feedback compares the live draft to the last sent version before blur.
+      const body = window.codiff?.webPanel
+        ? comment.body
+        : comment.body.trim().length > 0
+          ? 'pending'
+          : '';
       return current?.id === comment.id && current.body === body
         ? current
         : { body, id: comment.id };
@@ -87,7 +92,10 @@ export function useReviewCommentDrafts({
 
       const commentKey = getCommentKey(comment);
       const emptyExistingComment = reviewCommentsRef.current.find(
-        (candidate) => candidate.body.length === 0 && getCommentKey(candidate) === commentKey,
+        (candidate) =>
+          candidate.body.length === 0 &&
+          candidate.reviewedHead === comment.reviewedHead &&
+          getCommentKey(candidate) === commentKey,
       );
       if (emptyExistingComment) {
         focusComment(emptyExistingComment.id);
@@ -136,7 +144,9 @@ export function useReviewCommentDrafts({
   const deleteComment = useCallback(
     (commentId: string) => {
       const comment = reviewCommentsRef.current.find((candidate) => candidate.id === commentId);
-      updateActiveReviewCommentDraft(null);
+      if (activeReviewCommentDraftRef.current?.id === commentId) {
+        updateActiveReviewCommentDraft(null);
+      }
       clearCommentFocus(commentId);
       setComments((current) => current.filter((candidate) => candidate.id !== commentId));
       if (comment) {

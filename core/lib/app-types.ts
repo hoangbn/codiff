@@ -1,5 +1,7 @@
+import type { ScrollAnchor } from '@pierre/diffs';
 import type { CodeViewHandle } from '@pierre/diffs/react';
 import type { ReactNode } from 'react';
+import type { CodiffAgentBackend } from '../config/types.ts';
 import type {
   ChangedFile,
   DiffSection,
@@ -54,25 +56,19 @@ export type CodeViewInstance = NonNullable<
   ReturnType<CodeViewHandle<ReviewAnnotationMetadata, undefined>['getInstance']>
 >;
 
-export type DiffSearchMatch = {
-  filePath: string;
-  itemId: string;
-  lineNumber?: number;
-  side?: 'additions' | 'deletions';
-};
-
-export type DiffSearchResult = {
-  file: ChangedFile;
-  matchCount: number;
-  matches: ReadonlyArray<DiffSearchMatch>;
+export type ReviewSearchRequest = {
+  action: 'close' | 'open';
+  request: number;
 };
 
 export type ReviewScrollBehavior = 'instant' | 'smooth';
 
 export type ReviewScrollTarget = {
+  anchor?: ScrollAnchor;
   behavior?: ReviewScrollBehavior;
   blockId?: string;
   commentId?: string;
+  lineNumber?: number;
   path?: string;
   request: number;
 };
@@ -102,20 +98,25 @@ export type ReviewComment = {
   canReplyThread?: boolean;
   canResolveThread?: boolean;
   codexReply?: {
+    agentId?: CodiffAgentBackend;
     body?: string;
     error?: string;
     status: 'error' | 'loading' | 'ready';
   };
+  feedback?: { body: string; status: string };
   filePath: string;
   id: string;
   isOutdated?: boolean;
   isReadOnly?: boolean;
   isThreadResolved?: boolean;
   lineNumber?: number;
+  lineText?: string;
   remoteSubmit?: {
     error?: string;
     status: 'error' | 'submitting';
   };
+  reviewedBase?: string;
+  reviewedHead?: string;
   sectionId: string;
   side?: 'additions' | 'deletions';
   startLineNumber?: number;
@@ -155,10 +156,12 @@ export type SourceSession = {
   }>;
 };
 
-export type RepositoryLoadError = {
-  kind: 'generic' | 'not-a-repository';
-  message: string;
-};
+export type RepositoryLoadError =
+  | {
+      kind: 'generic' | 'not-a-repository';
+      message: string;
+    }
+  | { kind: 'missing-pr'; message: string; number: number; url: string };
 
 export type CodeViewItemMetadata = {
   blockId: string;
@@ -168,7 +171,8 @@ export type CodeViewItemMetadata = {
   file: ChangedFile;
   isCollapsed: boolean;
   isMarkdownPreview: boolean;
-  isSelected: boolean;
+  /** Walkthrough override. Regular file selection follows the current path. */
+  isSelected?: boolean;
   isViewed: boolean;
   lineCount: DiffLineCount;
   reviewIdentity: ReviewIdentity;

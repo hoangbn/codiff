@@ -1,13 +1,23 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { chmod, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from 'vite-plus/test';
 import { fileHasVisibleDiff } from '../lib/diff.ts';
 import type { ReviewSource } from '../types.ts';
-import { type RepositoryState } from '../types.ts';
+import type { RepositoryState } from '../types.ts';
 import {
   type GitStateModule,
   git,
@@ -602,6 +612,89 @@ test('branch+ stages from the real index: cached removals, force-added ignored f
   });
 });
 
+test('a file replaced by a directory shows only its own patch', async () => {
+  await withRepo(async (repo) => {
+    // Enough files before `folder` that a batch ends between it and the files beneath it.
+    const others = Array.from(
+      { length: 199 },
+      (_, index) => `a/${index.toString().padStart(3, '0')}.txt`,
+    );
+    for (const path of [...others, 'folder']) {
+      await writeRepoFile(repo, path, `base ${path}\n`);
+    }
+    await commitAll(repo, 'base');
+    const target = (await git(repo, ['branch', '--show-current'])).trim();
+    await git(repo, ['checkout', '-q', '-b', 'feature']);
+    await rm(join(repo, 'folder'));
+    const inside = Array.from({ length: 12 }, (_, index) => `folder/${index}.txt`);
+    for (const path of [...others, ...inside]) {
+      await writeRepoFile(repo, path, `changed ${path}\n`);
+    }
+    await commitAll(repo, 'replace folder');
+    const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+
+    for (const source of [
+      { ref: target, type: 'branch-working-tree' },
+      { ref: head, type: 'commit' },
+    ] as const) {
+      const state = await readRepositoryState(repo, source);
+      expect(state.files).toHaveLength(others.length + inside.length + 1);
+      for (const { path, sections } of state.files) {
+        expect(sections[0].patch.match(/^diff --git .*$/gm), `${source.type} ${path}`).toEqual([
+          `diff --git a/${path} b/${path}`,
+        ]);
+      }
+      const deleted = state.files.find(({ path }) => path === 'folder')!;
+      expect(deleted.sections[0].patch).toContain('-base folder');
+      const lazy = await readDiffSectionContent(repo, {
+        kind: deleted.sections[0].kind,
+        path: 'folder',
+        source: state.source,
+      });
+      expect(lazy.patch).toBe(deleted.sections[0].patch);
+    }
+  });
+});
+
+test.skipIf(process.platform === 'win32')(
+  'a file moved into a directory of its own name and a file replaced by a link keep whole patches',
+  async () => {
+    await withRepo(async (repo) => {
+      const contents = Array.from({ length: 20 }, (_, index) => `line ${index}\n`).join('');
+      await writeRepoFile(repo, 'folder', contents);
+      await writeRepoFile(repo, 'link.txt', 'plain file\n');
+      await commitAll(repo, 'base');
+      const target = (await git(repo, ['branch', '--show-current'])).trim();
+      await git(repo, ['checkout', '-q', '-b', 'feature']);
+      await rm(join(repo, 'folder'));
+      await rm(join(repo, 'link.txt'));
+      await writeRepoFile(repo, 'folder/added.txt', 'new\n');
+      await writeRepoFile(repo, 'folder/moved.txt', `${contents}last\n`);
+      await symlink('folder/added.txt', join(repo, 'link.txt'));
+      const state = await readRepositoryState(repo, { ref: target, type: 'branch-working-tree' });
+      const headers = async (path: string) => {
+        const file = state.files.find((candidate) => candidate.path === path)!;
+        const lazy = await readDiffSectionContent(repo, {
+          kind: 'combined',
+          path,
+          source: state.source,
+        });
+        expect(lazy.patch).toBe(file.sections[0].patch);
+        return lazy.patch.match(/^diff --git .*$/gm);
+      };
+      expect(await headers('folder/moved.txt')).toEqual(['diff --git a/folder b/folder/moved.txt']);
+      expect(await headers('folder/added.txt')).toEqual([
+        'diff --git a/folder/added.txt b/folder/added.txt',
+      ]);
+      // Git prints a type change as a deletion followed by an addition.
+      expect(await headers('link.txt')).toEqual([
+        'diff --git a/link.txt b/link.txt',
+        'diff --git a/link.txt b/link.txt',
+      ]);
+    });
+  },
+);
+
 test('branch+ initial and lazy patches use literal paths', async () => {
   await withRepo(async (repo) => {
     const paths = ['a[1].txt', 'a1.txt', 'star*.txt', 'star1.txt'];
@@ -800,6 +893,8 @@ test('branch+ lazy reads compare the base with the final contents and keep limit
       summary: { canLoad: false },
     });
     expect(section('raw.bin')).toMatchObject({ binary: true, loadState: 'binary' });
+    // An identity naming only the base would keep a changed binary file marked as viewed.
+    expect(section('raw.bin')?.reviewIdentity).toBeUndefined();
 
     const loaded = await readDiffSectionContent(repo, {
       force: true,
@@ -901,5 +996,21 @@ test('resolvePullRequestContentRefs resolves the diff against the merge base', a
     expect(refs).toEqual({ base: mergeBase, head: headSha });
     // The base tip is intentionally not used; only the PR's own changes show.
     expect(refs?.base).not.toBe(baseTip);
+  });
+});
+
+test('commit trailers join continuation lines', async () => {
+  await withRepo(async (repo) => {
+    await writeRepoFile(repo, 'file.txt', 'one\n');
+    await git(repo, ['add', '.']);
+    const message =
+      'Subject\n\nBody.\n\nNote: first\n  second\nReviewed-by: Ada <ada@example.com>\n';
+    await git(repo, ['commit', '-q', '-m', message]);
+    const { commitMetadata } = await readRepositoryState(repo, { ref: 'HEAD', type: 'commit' });
+    expect(commitMetadata?.body.trim()).toBe('Body.');
+    expect(commitMetadata?.trailers).toEqual([
+      { key: 'Note', value: 'first second' },
+      { key: 'Reviewed-by', value: 'Ada <ada@example.com>' },
+    ]);
   });
 });

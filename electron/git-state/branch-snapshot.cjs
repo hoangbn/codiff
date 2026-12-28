@@ -3,7 +3,7 @@
 const { promises: fs } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { delimiter, join, resolve } = require('node:path');
-const { git, gitBufferWithInput, parseStatus } = require('./common.cjs');
+const { batchForCommandLine, git, gitBufferWithInput, parseStatus } = require('./common.cjs');
 const { listUntrackedItems } = require('./working-tree.cjs');
 
 /**
@@ -70,24 +70,23 @@ const withBranchSnapshot = async (repoRoot, run) => {
     ]);
     const status = parseStatus(originalStatus);
     const cachedRemovals = status.filter((item) => item.staged && item.status === 'deleted');
-    const removedUntracked = cachedRemovals.length
-      ? (
-          await git(
-            repoRoot,
-            [
-              'ls-files',
-              '--others',
-              '--exclude-standard',
-              '-z',
-              '--',
-              ...cachedRemovals.map((item) => `:(literal)${item.path}`),
-            ],
-            { env },
-          )
-        )
-          .split('\0')
-          .filter(Boolean)
-      : [];
+    /** @type {Array<string>} */
+    const removedUntracked = [];
+    for (const batch of batchForCommandLine(cachedRemovals, (item) => [item.path])) {
+      const raw = await git(
+        repoRoot,
+        [
+          'ls-files',
+          '--others',
+          '--exclude-standard',
+          '-z',
+          '--',
+          ...batch.map((item) => `:(literal)${item.path}`),
+        ],
+        { env },
+      );
+      removedUntracked.push(...raw.split('\0').filter(Boolean));
+    }
     let untrackedPaths = [
       ...new Set([
         ...untracked.filter((item) => !item.directory).map((item) => item.path),

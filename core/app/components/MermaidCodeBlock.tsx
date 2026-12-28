@@ -1,10 +1,4 @@
-import {
-  appendCodeBlockEditorDescriptor$,
-  type CodeBlockEditorDescriptor,
-  type CodeBlockEditorProps,
-  CodeMirrorEditor,
-  realmPlugin,
-} from '@nkzw/mdx-editor/core';
+import { CopyButton } from '@nkzw/design';
 import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-icons/react/ArrowCounterClockwise';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/CaretDown';
 import { CaretLeftIcon as CaretLeft } from '@phosphor-icons/react/CaretLeft';
@@ -14,6 +8,7 @@ import { CodeIcon as Code } from '@phosphor-icons/react/Code';
 import { FlowArrowIcon as FlowArrow } from '@phosphor-icons/react/FlowArrow';
 import { MagnifyingGlassMinusIcon as MagnifyingGlassMinus } from '@phosphor-icons/react/MagnifyingGlassMinus';
 import { MagnifyingGlassPlusIcon as MagnifyingGlassPlus } from '@phosphor-icons/react/MagnifyingGlassPlus';
+import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react';
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -32,7 +27,6 @@ import {
   renderMermaidDiagram,
   zoomMermaidView,
 } from '../../lib/mermaid.ts';
-import { CopyCodeButton } from './CopyCodeButton.tsx';
 
 const panStep = 100;
 const zoomStep = 1.25;
@@ -102,7 +96,16 @@ function MermaidActions({
           <Code aria-hidden size={16} weight="bold" />
         )}
       </ControlButton>
-      <CopyCodeButton className="codiff-mermaid-control" code={code} />
+      <CopyButton
+        className="codiff-copy-code-button codiff-mermaid-control"
+        copiedLabel="Code copied"
+        iconOnly
+        inline
+        text={code}
+        variant="quiet"
+      >
+        Copy code
+      </CopyButton>
     </div>
   );
 }
@@ -226,8 +229,7 @@ function MermaidViewer({
   );
 }
 
-function MermaidCodeBlock(props: CodeBlockEditorProps) {
-  const { code } = props;
+function MermaidCodeBlock({ code }: { code: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const theme = useMermaidTheme(ref);
   const [rendered, setRendered] = useState<{
@@ -268,14 +270,18 @@ function MermaidCodeBlock(props: CodeBlockEditorProps) {
     <div className="codiff-mermaid-block" ref={ref}>
       {theme == null ? null : diagram && showSource ? (
         <div className="codiff-mermaid-source">
-          <CodeMirrorEditor {...props} />
+          <pre>
+            <code>{code}</code>
+          </pre>
           {actions}
         </div>
       ) : diagram ? (
         <MermaidViewer actions={actions} diagram={diagram} key={code} onError={setFailedSource} />
       ) : (
         <>
-          <CodeMirrorEditor {...props} />
+          <pre>
+            <code>{code}</code>
+          </pre>
           {diagram === null ? (
             <div className="codiff-mermaid-error">Unable to render Mermaid diagram</div>
           ) : null}
@@ -285,12 +291,10 @@ function MermaidCodeBlock(props: CodeBlockEditorProps) {
   );
 }
 
-const mermaidDescriptor: CodeBlockEditorDescriptor = {
-  Editor: MermaidCodeBlock,
-  match: (language) => language?.toLowerCase() === 'mermaid',
-  priority: 2,
-};
-
-export const mermaidPlugin = realmPlugin({
-  init: (realm) => realm.pub(appendCodeBlockEditorDescriptor$, mermaidDescriptor),
-});
+export function MermaidNodeView({ node }: NodeViewProps) {
+  return (
+    <NodeViewWrapper>
+      <MermaidCodeBlock code={node.attrs.code} />
+    </NodeViewWrapper>
+  );
+}

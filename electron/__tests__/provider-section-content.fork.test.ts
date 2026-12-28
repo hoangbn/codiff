@@ -309,16 +309,29 @@ for (const provider of ['github', 'gitlab'] as const) {
               ],
       });
       await expect(read('missing.txt')).rejects.toThrow('could not load full contents');
-      await updateResponses({});
-      const prefix = provider === 'github' ? 'pull-requests' : 'merge-requests';
-      await git(repo, ['update-ref', '-d', `refs/codiff/${prefix}/42/head`]);
+      // GitHub reads immutable commits already in the clone, so only a missing one is unavailable.
+      const missingHead = 'f'.repeat(40);
+      await updateResponses(
+        provider === 'github'
+          ? { metadata: { base: { ref: 'main', sha: source.baseSha }, head: { sha: missingHead } } }
+          : {},
+      );
+      if (provider === 'gitlab') {
+        await git(repo, ['update-ref', '-d', 'refs/codiff/merge-requests/42/head']);
+      }
+      const current = provider === 'github' ? { ...source, headSha: missingHead } : source;
       await using _transportEnvironment = createTemporaryEnvironment({
         GIT_ALLOW_PROTOCOL: 'file',
       });
-      await expect(read('after.txt')).rejects.toThrow(
-        provider === 'github' ? 'could not resolve full contents' : /fatal:/,
-      );
-      const fallback = await readRepositoryState(repo, source);
+      await expect(
+        readDiffSectionContent(repo, {
+          force: true,
+          kind: 'pull-request',
+          path: 'after.txt',
+          source: current,
+        }),
+      ).rejects.toThrow(provider === 'github' ? 'could not resolve full contents' : /fatal:/);
+      const fallback = await readRepositoryState(repo, current);
       expect(fallback.files.every((file) => file.sections[0].summary?.canLoad === false)).toBe(
         true,
       );
@@ -497,6 +510,23 @@ for (const provider of ['github', 'gitlab'] as const) {
     });
   });
 
+  test(`${provider} never treats a movable name as the reviewed commit`, async () => {
+    await withProvider(provider, async ({ repo, source, reader, updateResponses }) => {
+      // The clone's own HEAD resolves, so reading it would show local files as the review.
+      await git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']);
+      const metadata =
+        provider === 'github'
+          ? { base: { ref: 'main', sha: source.baseSha }, head: { sha: 'HEAD' } }
+          : { target_branch: 'main', sha: 'HEAD', diff_refs: { base_sha: source.baseSha } };
+      await updateResponses({ metadata });
+      const { baseSha: _base, headSha: _head, ...unpinned } = source;
+      await expect(reader(repo, unpinned, 'after.txt')).rejects.toThrow('Expected a commit ID.');
+      const state = await readRepositoryState(repo, unpinned);
+      expect(state.files.length).toBeGreaterThan(0);
+      expect(state.files.every((file) => !file.sections[0].newFile)).toBe(true);
+    });
+  });
+
   test(`${provider} loads nested POSIX provider paths`, async () => {
     await withProvider(provider, async ({ repo, source, reader }) => {
       const section = await reader(repo, source, 'src/nested.txt', { force: true });
@@ -511,7 +541,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
   const simulatedModule = {
     exports: {} as {
       readFileStat: (repoRoot: string, path: string) => Promise<unknown>;
-      validateProviderPath: (path: string) => string;
       validateRepositoryPath: (path: string) => string;
     },
   };
@@ -532,7 +561,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
     Buffer,
     process,
   });
-  expect(simulatedModule.exports.validateProviderPath('src/nested.txt')).toBe('src/nested.txt');
   expect(simulatedModule.exports.validateRepositoryPath('src/./nested.txt')).toBe('src/nested.txt');
   await simulatedModule.exports.readFileStat(
     String.raw`C:\repo`,
@@ -550,9 +578,6 @@ test('repository keys stay POSIX under Windows while filesystem paths stay nativ
     String.raw`\\server\share\outside.txt`,
   ]) {
     expect(() => simulatedModule.exports.validateRepositoryPath(path)).toThrow(
-      'Invalid repository path',
-    );
-    expect(() => simulatedModule.exports.validateProviderPath(path)).toThrow(
       'Invalid repository path',
     );
   }

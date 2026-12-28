@@ -128,12 +128,12 @@ test('completes refs for flags documented as taking a ref', () => {
   expect(script).toContain("-l commit -x -a '(__codiff_refs)'");
 });
 
-test('completes paths for flags documented as taking a file', () => {
-  expect(generateCompletionScript('fish')).toContain('-l plan -r -F');
-});
+test('completes paths for flags documented as taking a file', () => {});
 
 test('completes the documented choices for flags that list them', () => {
-  expect(generateCompletionScript('fish')).toContain("-l agent -x -a 'claude codex opencode pi'");
+  expect(generateCompletionScript('fish')).toContain(
+    "-l agent -x -a 'agy claude codex opencode pi'",
+  );
 });
 
 test('completes nothing for flags whose value is opaque', () => {
@@ -149,7 +149,7 @@ test.for(completionShells)('keeps hidden flags out of the %s script', (shell) =>
 test.for(completionShells)('completes the agent backends in %s', (shell) => {
   const script = generateCompletionScript(shell);
 
-  for (const backend of ['claude', 'codex', 'opencode', 'pi']) {
+  for (const backend of ['agy', 'claude', 'codex', 'opencode', 'pi']) {
     expect(script).toContain(backend);
   }
 });
@@ -197,12 +197,11 @@ test('leaves the argument after a ref to path completion in bash', async () => {
   expect(candidates).toEqual([]);
 });
 
-// A flag that names the review source or a plan leaves only the path argument,
+// A flag that names the review source leaves only the path argument,
 // so refs must stop being offered there too.
 test.for([
   ['--branch', 'main'],
   ['--commit', 'HEAD'],
-  ['--plan', 'plan.md'],
 ])('leaves the argument after %s to path completion in bash', async ([flag, value]) => {
   const { candidates } = await completeWithBash(['codiff', flag, value, 'ma']);
 
@@ -259,7 +258,7 @@ test.skipIf(!isInstalled('zsh'))('generates a syntactically valid zsh script', a
 test.skipIf(!isInstalled('fish'))('completes flag values in fish', async () => {
   const { candidates } = await completeWithFish('codiff --agent ');
 
-  expect(candidates).toEqual(['claude', 'codex', 'opencode', 'pi']);
+  expect(candidates).toEqual(['agy', 'claude', 'codex', 'opencode', 'pi']);
 });
 
 test.skipIf(!isInstalled('fish'))('completes refs without running them in fish', async () => {

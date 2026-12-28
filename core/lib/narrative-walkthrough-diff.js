@@ -1,55 +1,11 @@
 // @ts-check
 
+import generatedPaths from './generated-paths.json' with { type: 'json' };
+
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
-const GENERATED_DIRECTORY_NAMES = new Set(['__generated__', '__snapshots__']);
-
-const GENERATED_BASENAMES = new Set([
-  'bun.lock',
-  'bun.lockb',
-  'cargo.lock',
-  'gemfile.lock',
-  'npm-shrinkwrap.json',
-  'package-lock.json',
-  'pnpm-lock.yaml',
-  'poetry.lock',
-  'pubspec.lock',
-  'uv.lock',
-  'yarn.lock',
-]);
-
-const GENERATED_EXTENSIONS = [
-  '.d.ts.map',
-  '.g.dart',
-  '.generated.cjs',
-  '.generated.css',
-  '.generated.js',
-  '.generated.jsx',
-  '.generated.mjs',
-  '.generated.ts',
-  '.generated.tsx',
-  '.pb.go',
-  '.pb.gw.go',
-  '.snap',
-  '.snapshot',
-];
-
-const GENERATED_SUFFIXES = [
-  '-generated.js',
-  '-generated.ts',
-  '-generated.tsx',
-  '.min.cjs',
-  '.min.css',
-  '.min.js',
-  '.min.mjs',
-  '.pb.cc',
-  '.pb.h',
-  '.pb.rb',
-  '_generated.go',
-  '_generated.rs',
-  '_pb2.py',
-  '_pb2_grpc.py',
-];
+const GENERATED_DIRECTORY_NAMES = new Set(generatedPaths.directories);
+const GENERATED_BASENAMES = new Set(generatedPaths.lockfiles);
 
 /** @param {string} path */
 const getPathParts = (path) => path.replaceAll('\\', '/').split('/').filter(Boolean);
@@ -65,8 +21,7 @@ const isGeneratedWalkthroughPath = (path) => {
   return (
     parts.some((part) => GENERATED_DIRECTORY_NAMES.has(part)) ||
     GENERATED_BASENAMES.has(basename) ||
-    GENERATED_EXTENSIONS.some((extension) => basename.endsWith(extension)) ||
-    GENERATED_SUFFIXES.some((suffix) => basename.endsWith(suffix)) ||
+    generatedPaths.suffixes.some((suffix) => basename.endsWith(suffix)) ||
     (basename.endsWith('.map') && !basename.endsWith('.importmap'))
   );
 };
@@ -227,14 +182,17 @@ const shouldCreateSyntheticHunk = (file, section) => {
   return typeof section.patch === 'string' && section.patch.trim().length > 0;
 };
 
+/** @param {{hunkScopes?: ReadonlyArray<string>; id: string}} section */
+const getHunkScope = (section) => section.hunkScopes?.[0] ?? section.id;
+
 /**
  * @param {{generated?: boolean; oldPath?: string; path: string; status: string}} file
- * @param {{binary?: boolean; id: string; kind: string; loadState?: string; patch?: string; summary?: {reason?: string}}} section
+ * @param {{binary?: boolean; hunkScopes?: ReadonlyArray<string>; id: string; kind: string; loadState?: string; patch?: string; summary?: {reason?: string}}} section
  */
 const createSyntheticSectionHunk = (file, section, lineCount = { added: 0, deleted: 0 }) => ({
   added: lineCount.added,
   deleted: lineCount.deleted,
-  id: `${section.id}:h1`,
+  id: `${getHunkScope(section)}:h1`,
   index: 1,
   kind: 'synthetic',
   oldPath: file.oldPath,
@@ -253,7 +211,7 @@ const createSyntheticSectionHunk = (file, section, lineCount = { added: 0, delet
  * synthetic hunk so walkthroughs remain hunk-based for every visible change.
  *
  * @param {{generated?: boolean; oldPath?: string; path: string; status: string}} file
- * @param {{binary?: boolean; id: string; kind: string; loadState?: string; patch?: string; summary?: {reason?: string}}} section
+ * @param {{binary?: boolean; hunkScopes?: ReadonlyArray<string>; id: string; kind: string; loadState?: string; patch?: string; summary?: {reason?: string}}} section
  */
 const getSectionWalkthroughHunks = (file, section) => {
   const patchHunks = extractPatchHunks(section.patch || '');
@@ -264,7 +222,7 @@ const getSectionWalkthroughHunks = (file, section) => {
   if (patchHunks.length > 0) {
     return patchHunks.map((hunk, index) => ({
       ...hunk,
-      id: `${section.id}:h${index + 1}`,
+      id: `${getHunkScope(section)}:h${index + 1}`,
       index: index + 1,
       kind: 'patch',
       oldPath: file.oldPath,
@@ -281,10 +239,10 @@ const getSectionWalkthroughHunks = (file, section) => {
 };
 
 /** Read the source-order hunk ordinal from a section-scoped id.
- * @param {string} sectionId @param {string} hunkId
+ * @param {string} scope @param {string} hunkId
  */
-const getHunkOrdinal = (sectionId, hunkId) => {
-  const prefix = `${sectionId}:h`;
+const getHunkOrdinal = (scope, hunkId) => {
+  const prefix = `${scope}:h`;
   if (!hunkId.startsWith(prefix)) {
     return null;
   }
@@ -294,10 +252,10 @@ const getHunkOrdinal = (sectionId, hunkId) => {
 
 /**
  * @param {string} patch
- * @param {string} sectionId
+ * @param {string} scope
  * @param {ReadonlyArray<string>} hunkIds
  */
-const filterPatchToHunkIds = (patch, sectionId, hunkIds) => {
+const filterPatchToHunkIds = (patch, scope, hunkIds) => {
   if (typeof patch !== 'string' || patch.trim().length === 0 || hunkIds.length === 0) {
     return null;
   }
@@ -335,7 +293,7 @@ const filterPatchToHunkIds = (patch, sectionId, hunkIds) => {
 
   const selectedHunkLines = [];
   for (const hunkId of hunkIds) {
-    const ordinal = getHunkOrdinal(sectionId, hunkId);
+    const ordinal = getHunkOrdinal(scope, hunkId);
     if (ordinal == null) {
       return null;
     }
@@ -359,6 +317,7 @@ export {
   extractPatchHunks,
   filterPatchToHunkIds,
   getHunkOrdinal,
+  getHunkScope,
   getSectionWalkthroughHunks,
   HUNK_HEADER,
   hunkDisplayEnd,

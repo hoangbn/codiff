@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
-import nkzw from '@nkzw/oxlint-config';
+import nkzw from '@nkzw/oxlint-config/vite-plus/with-sorting';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite-plus';
 
@@ -35,6 +35,7 @@ export default defineConfig({
     singleQuote: true,
   },
   lint: {
+    env: nkzw.env,
     extends: [nkzw],
     ignorePatterns: [
       'bin/',
@@ -50,14 +51,15 @@ export default defineConfig({
       'vite.config.ts.timestamp-*',
     ],
     options: { typeAware: true, typeCheck: true },
-    overrides: [
-      {
-        env: {
-          node: true,
-        },
-        files: ['core/lib/narrative-walkthrough-diff.cjs'],
-      },
-    ],
+    // Enable these v3 rules individually as existing findings are addressed.
+    rules: {
+      'quality/no-array-filter-map': 'off',
+      'quality/no-chained-type-assertions': 'off',
+      'quality/no-conditional-empty-object-spread': 'off',
+      'quality/no-known-value-widening': 'off',
+      'quality/no-unknown-returns': 'off',
+      'quality/no-unsafe-dictionary-type': 'off',
+    },
   },
   optimizeDeps: {
     // ghostty-web inlines its WASM binary as a huge base64 data URL, which
@@ -66,7 +68,8 @@ export default defineConfig({
   },
   pack: {
     copy: [
-      { from: 'fonts', to: 'dist' },
+      // The bundled Apollo stylesheet references ./fonts/FiraCode-*.woff2.
+      { from: 'fonts/firacode', rename: 'fonts', to: 'dist' },
       { from: 'App.css.d.ts', rename: 'styles.css.d.ts', to: 'dist' },
     ],
     deps: {
@@ -92,7 +95,15 @@ export default defineConfig({
       },
     ],
     conditions: ['@nkzw/codiff-source', 'module', 'browser', 'development|production'],
-    dedupe: ['react', 'react-dom'],
+    dedupe: [
+      '@base-ui/react',
+      '@base-ui/utils',
+      '@floating-ui/react-dom',
+      '@nkzw/typeahead',
+      '@phosphor-icons/react',
+      'react',
+      'react-dom',
+    ],
   },
   run: {
     tasks: {
@@ -112,6 +123,19 @@ export default defineConfig({
       'web/**/*.test.{ts,tsx}',
     ],
     maxWorkers: testWorkers,
+    // Resolve Apollo and its UI dependencies against the renderer’s React instance.
+    server: {
+      deps: {
+        inline: [
+          /use-sync-external-store/,
+          /react-is/,
+          /@base-ui/,
+          /@floating-ui/,
+          /@nkzw\/typeahead/,
+          /@phosphor-icons/,
+        ],
+      },
+    },
     setupFiles: ['./core/__tests__/setup.ts'],
   },
   worker: {

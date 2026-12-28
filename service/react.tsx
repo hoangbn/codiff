@@ -4,15 +4,9 @@ import type {
   PullRequestReviewComment,
   SharedWalkthroughSnapshot,
 } from '@nkzw/codiff-core';
-import {
-  PlanReviewSurface,
-  ReviewSurface,
-  type PlanReviewCommenting,
-  type ReviewCommenting,
-} from '@nkzw/codiff-core/react';
-import type { ComponentProps, ReactNode } from 'react';
+import { ReviewSurface, type ReviewCommenting } from '@nkzw/codiff-core/react';
+import type { ReactNode } from 'react';
 
-export type SharedPlanCommenting = PlanReviewCommenting;
 export type SharedWalkthroughCommenting = ReviewCommenting;
 
 type SubmittedShareCommentMessage = {
@@ -113,17 +107,9 @@ export const resolveSubmittedShareThread = ({
   );
 };
 
-export function SharedPlanApp({
-  providerLabel,
-  ...props
-}: Omit<ComponentProps<typeof PlanReviewSurface>, 'signInLabel'> & {
-  providerLabel: string;
-}) {
-  return <PlanReviewSurface {...props} signInLabel={`Sign in with ${providerLabel} to comment`} />;
-}
-
 export function SharedWalkthroughApp({
   commenting,
+  deletingShare,
   gitIdentity,
   onDeleteShare,
   providerLabel,
@@ -131,6 +117,7 @@ export function SharedWalkthroughApp({
   snapshot,
 }: {
   commenting?: SharedWalkthroughCommenting;
+  deletingShare?: boolean;
   gitIdentity?: GitIdentity | null;
   onDeleteShare?: () => Promise<void> | void;
   providerLabel: string;
@@ -140,6 +127,7 @@ export function SharedWalkthroughApp({
   return (
     <ReviewSurface
       commenting={commenting}
+      deletingShare={deletingShare}
       gitIdentity={gitIdentity}
       onDeleteShare={onDeleteShare}
       providerLabel={providerLabel}

@@ -1,4 +1,5 @@
-import type { MarkdownEditorHandle } from '@nkzw/mdx-editor';
+import { Avatar, Badge, Button, Checkbox, CopyButton, SegmentedControl } from '@nkzw/design';
+import { Path } from '@nkzw/design/path';
 import { ArrowSquareOutIcon as ArrowSquareOut } from '@phosphor-icons/react/ArrowSquareOut';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/CaretDown';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/ChatCircle';
@@ -9,16 +10,18 @@ import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/PencilSi
 import { SquareSplitVerticalIcon as SquareSplitVertical } from '@phosphor-icons/react/SquareSplitVertical';
 import { WarningOctagonIcon as WarningOctagon } from '@phosphor-icons/react/WarningOctagon';
 import { XIcon as X } from '@phosphor-icons/react/X';
-import {
-  type CodeViewLineSelection,
-  type CodeViewItem,
-  type CodeViewOptions,
-  type CodeViewScrollTarget,
-  type DiffLineAnnotation,
-  type FileDiffLoadedFiles,
-  type FileDiffMetadata,
-  type LineAnnotation,
-  type SelectedLineRange,
+import type {
+  CodeViewLineSelection,
+  CodeViewItem,
+  CodeViewOptions,
+  CodeViewScrollTarget,
+  DiffLineAnnotation,
+  FileDiffLoadedFiles,
+  FileDiffMetadata,
+  LineAnnotation,
+  SearchPanelState,
+  SearchSession,
+  SelectedLineRange,
 } from '@pierre/diffs';
 import {
   CodeView,
@@ -26,48 +29,51 @@ import {
   EditProvider,
   WorkerPoolContextProvider,
 } from '@pierre/diffs/react';
-import { Copy as LucideCopy } from 'lucide-react';
+import { getOrCreateWorkerPoolSingleton } from '@pierre/diffs/worker';
 import {
   Fragment,
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ChangeEvent as ReactChangeEvent,
-  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
   type SyntheticEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
+import agyIconUrl from '../../assets/agy.svg';
 import claudeIconUrl from '../../assets/claude.svg';
 import codexIconUrl from '../../assets/codex.svg';
 import opencodeIconUrl from '../../assets/opencode.svg';
 import piIconUrl from '../../assets/pi.svg';
 import { getShortcutLabel, matchesShortcut } from '../../config/keymap.ts';
-import type { CodiffDiffStyle, CodiffKeymap } from '../../config/types.ts';
+import type { CodiffAgentBackend, CodiffDiffStyle, CodiffKeymap } from '../../config/types.ts';
+import { getAgentLabel } from '../../lib/app-constants.ts';
 import type {
   CodeViewInstance,
   CodeViewItemMetadata,
   CodeQualityAnnotationMetadata,
-  DiffSearchMatch,
   ReviewAnnotationMetadata,
   ReviewComment,
   ReviewCommentAnnotationMetadata,
   ReviewIdentity,
   ReviewScrollBehavior,
   ReviewScrollTarget,
+  ReviewSearchRequest,
   WalkthroughNote,
 } from '../../lib/app-types.ts';
 import {
   codeViewItemMetrics,
   codeViewLayout,
+  type CodeHighlighterOptions,
   codeViewUnsafeCSS,
   DEFAULT_PADDING,
   DIFF_LINE_HEIGHT,
@@ -99,6 +105,8 @@ import { isNativeInputTarget, isPrimaryModifier } from '../../lib/keyboard.ts';
 import { sanitizeMarkdownImages } from '../../lib/markdown.tsx';
 import { isGeneratedWalkthroughFile } from '../../lib/narrative-walkthrough-diff.js';
 import {
+  type ActiveCommentLineHighlight,
+  applyActiveCommentLineHighlight,
   getCommentKey,
   getReviewCommentLineLabel,
   getReviewCommentsDigest,
@@ -110,7 +118,7 @@ import {
   updateStickyHeaderState,
 } from '../../lib/review-comments.ts';
 import { getReviewIdentity, isReviewIdentityViewed } from '../../lib/review-identity.ts';
-import { applySearchHighlights } from '../../lib/search-highlights.ts';
+import { activeScrollItem } from '../../lib/review-scroll.ts';
 import { getSourceKey } from '../../lib/source.ts';
 import type {
   ChangedFile,
@@ -135,32 +143,33 @@ import {
 } from '../hooks/useCodeEditing.ts';
 import { useCodeViewAnnotations } from '../hooks/useCodeViewAnnotations.ts';
 import { useCodeViewPlaceholderFile } from '../hooks/useCodeViewPlaceholderFile.ts';
-import { Avatar } from './Avatar.tsx';
-import { Button } from './Button.tsx';
+import type { PathMatch } from '../hooks/useDiffSearchNavigation.ts';
+import { usePendingReviewDraft } from '../hooks/usePendingReviewDraft.ts';
+import { renderComments } from './BotComments.tsx';
 import { DefinitionPopover } from './DefinitionPopover.tsx';
 import { DiffLineCountBadge } from './DiffLineCountBadge.tsx';
 import { MarkdownEditor, preloadMarkdownEditor } from './LazyMarkdownEditor.tsx';
 import { MarkdownDiffView } from './MarkdownDiffView.tsx';
 import type { MarkdownDocumentEditorHandle } from './MarkdownDocumentEditor.tsx';
+import type { MarkdownEditorHandle } from './MarkdownEditor.tsx';
+import ReadOnlyMarkdown from './MarkdownPreviewDocument.tsx';
+import { DiffSearchPanel } from './Panels.tsx';
 import { ReadOnlyMarkdownView } from './ReadOnlyMarkdownView.tsx';
-import { ResolvedThreadDisclosure } from './ResolvedThreadDisclosure.tsx';
-import { useCopiedState } from './useCopiedState.ts';
+import { ResolvedThreadDisclosure, ThreadResolutionButton } from './ResolvedThreadDisclosure.tsx';
 
 const emptyMarkdownPreviewSectionIds = new Set<string>();
+const emptyFindings: ReadonlyArray<PullRequestCodeQualityFinding> = [];
 const emptyExpandedReviewKeys = new Set<string>();
-let markdownPreviewModule: Promise<typeof import('./MarkdownPreviewDocument.tsx')> | undefined;
-const loadMarkdownPreview = () =>
-  (markdownPreviewModule ??= import('./MarkdownPreviewDocument.tsx'));
-export const preloadReviewMarkdown = () =>
-  Promise.all([loadMarkdownPreview(), preloadMarkdownEditor()]);
-const PreviewDocument = lazy(loadMarkdownPreview);
-function ReadOnlyMarkdown(props: ComponentProps<typeof PreviewDocument>) {
-  return (
-    <Suspense fallback={<div className="codiff-readonly-markdown-loading">Loading…</div>}>
-      <PreviewDocument {...props} />
-    </Suspense>
-  );
-}
+const codeViewSearchOptions = {
+  disableShortcuts: true,
+  scrollBehavior: 'smooth-auto',
+} as const;
+// The preview wrapper is tiny and shares the existing read-only renderer.
+// Only suspend once, for the editor, even on the first document.
+export const preloadReviewMarkdown = preloadMarkdownEditor;
+const TitleEditor = lazy(async () => ({
+  default: (await import('./MarkdownEditor.tsx')).TitleEditor,
+}));
 const SourceDescriptionEditor = lazy(() => import('./SourceDescriptionEditor.tsx'));
 const RepositoryMarkdownEditor = lazy(async () => ({
   default: (await import('./MarkdownDocumentEditor.tsx')).RepositoryMarkdownEditor,
@@ -175,44 +184,6 @@ const isEditableWorkingTreeSection = (
   file.status !== 'deleted' &&
   file.sections.at(-1)?.id === section.id &&
   (section.kind === 'combined' || section.kind === 'staged' || section.kind === 'unstaged');
-
-function CopyFilePathButton({ path }: { path: string }) {
-  const [copied, markCopied] = useCopiedState(1600);
-
-  const handleClick = useCallback(
-    async (event: ReactMouseEvent<HTMLButtonElement>) => {
-      event.stopPropagation();
-      try {
-        await navigator.clipboard.writeText(path);
-      } catch {
-        return;
-      }
-      markCopied();
-    },
-    [markCopied, path],
-  );
-
-  return (
-    <button
-      aria-label={copied ? 'Path copied' : 'Copy file path'}
-      className={`codiff-copy-path-button${copied ? ' copied' : ''}`}
-      onClick={(event) => void handleClick(event)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.stopPropagation();
-        }
-      }}
-      title={copied ? 'Path copied' : 'Copy file path'}
-      type="button"
-    >
-      {copied ? (
-        <Check aria-hidden className="codiff-copy-path-icon check" size={16} weight="bold" />
-      ) : (
-        <LucideCopy aria-hidden className="codiff-copy-path-icon" size={16} strokeWidth={2.25} />
-      )}
-    </button>
-  );
-}
 
 function FileEditButton({
   disabled,
@@ -229,17 +200,25 @@ function FileEditButton({
   onEdit: () => void;
   onPrepare?: ReturnType<typeof useCodeEditing>['prepareEdit'];
 }) {
-  useEffect(() => {
-    // Headers only mount for rendered items. Warm visible files without loading
-    // every file in the review, and surface any preparation failure on click.
-    void onPrepare?.(item, meta).catch(() => {});
-  }, [item, meta, onPrepare]);
+  // Virtualized headers mount throughout a scroll. Only fetch the complete
+  // file and prime the editor when the user targets Edit.
+  const prepare = () => {
+    if (!disabled && !isBusy) {
+      void onPrepare?.(item, meta).catch(() => {});
+    }
+  };
 
   return (
     <Button
       aria-label={`Edit ${meta.file.path}`}
       disabled={disabled || isBusy}
       onClick={onEdit}
+      onFocus={(event) => {
+        if (event.currentTarget.matches(':focus-visible')) {
+          prepare();
+        }
+      }}
+      onPointerEnter={prepare}
       title="Edit working-tree file"
       type="button"
     >
@@ -255,9 +234,11 @@ function CodeViewHeader({
   allowViewedToggle,
   canCreateFileComment,
   contextLoadState,
+  copyPath,
   editActions,
   isEditing = false,
   isSectionLoading,
+  isSelected,
   meta,
   onCreateFileComment,
   onLoadSection,
@@ -266,14 +247,18 @@ function CodeViewHeader({
   onToggleCollapsed,
   onToggleMarkdownPreview,
   onToggleViewed,
+  pathMatch,
   readOnly,
+  searching,
 }: {
   allowViewedToggle: boolean;
   canCreateFileComment: boolean;
   contextLoadState: SectionContextLoadState | undefined;
+  copyPath?: (path: string) => string;
   editActions?: ReactNode;
   isEditing?: boolean;
   isSectionLoading: boolean;
+  isSelected: boolean;
   meta: CodeViewItemMetadata;
   onCreateFileComment: () => void;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => void;
@@ -282,14 +267,15 @@ function CodeViewHeader({
   onToggleCollapsed: (file: ChangedFile, isCollapsed: boolean, reviewKey: string) => void;
   onToggleMarkdownPreview: (file: ChangedFile, section: DiffSection) => void;
   onToggleViewed: (file: ChangedFile, isViewed: boolean, reviewIdentity: ReviewIdentity) => void;
+  pathMatch?: string;
   readOnly: boolean;
+  searching: boolean;
 }) {
   const {
     canRenderMarkdown,
     file,
     isCollapsed,
     isMarkdownPreview,
-    isSelected,
     isViewed,
     lineCount,
     reviewIdentity,
@@ -297,9 +283,9 @@ function CodeViewHeader({
     sectionCount,
     walkthroughNote,
   } = meta;
+  const copiedPath = copyPath?.(file.path) ?? file.path;
   const canOpenFile = file.status !== 'deleted';
   const canLoadSection = shouldLoadDiffSectionContents(section);
-  const directoryEnd = file.path.lastIndexOf('/') + 1;
 
   return (
     <div
@@ -332,13 +318,27 @@ function CodeViewHeader({
         </span>
         <span className="codiff-file-heading">
           <span className="codiff-file-path-row">
-            <span className="codiff-file-path" title={file.path}>
-              {directoryEnd > 0 ? (
-                <span className="codiff-file-directory">{file.path.slice(0, directoryEnd)}</span>
-              ) : null}
-              <span className="codiff-file-name">{file.path.slice(directoryEnd)}</span>
-            </span>
-            <CopyFilePathButton path={file.path} />
+            <Path
+              abbreviateHome={false}
+              className={
+                pathMatch === file.path ? 'codiff-header-path search-match' : 'codiff-header-path'
+              }
+              copyValue={copiedPath}
+              focusable={false}
+              inline
+              path={file.path}
+              shortening="middle-ellipsis"
+            />
+            <CopyButton
+              className="codiff-copy-path-button"
+              copiedLabel="Path copied"
+              iconOnly
+              inline
+              text={copiedPath}
+              variant="quiet"
+            >
+              Copy file path
+            </CopyButton>
             {!readOnly && onOpenFile ? (
               <button
                 aria-label={`Open ${file.path} in editor`}
@@ -360,7 +360,17 @@ function CodeViewHeader({
               </button>
             ) : null}
           </span>
-          {file.oldPath ? <span className="codiff-file-old-path">{file.oldPath}</span> : null}
+          {file.oldPath ? (
+            <span
+              className={
+                pathMatch === file.oldPath
+                  ? 'codiff-file-old-path search-match'
+                  : 'codiff-file-old-path'
+              }
+            >
+              {file.oldPath}
+            </span>
+          ) : null}
           {walkthroughNote ? (
             <span className="codiff-file-note">{walkthroughNote.reason}</span>
           ) : null}
@@ -379,14 +389,14 @@ function CodeViewHeader({
       <div className="codiff-file-details">
         <DiffLineCountBadge lineCount={lineCount} />
         {sectionCount > 1 ? (
-          <span className={`codiff-section-badge ${section.kind}`}>
+          <Badge className={`codiff-section-badge ${section.kind}`}>
             {sectionLabel[section.kind]}
-          </span>
+          </Badge>
         ) : null}
         {isGeneratedWalkthroughFile(file) ? (
-          <span className="codiff-generated-badge" title="Generated file">
+          <Badge className="codiff-generated-badge" title="Generated file">
             Generated
-          </span>
+          </Badge>
         ) : null}
         {canCreateFileComment ? (
           <Button
@@ -403,7 +413,7 @@ function CodeViewHeader({
           <Button
             aria-pressed={isMarkdownPreview}
             className={`codiff-markdown-button${isMarkdownPreview ? ' active' : ''}`}
-            disabled={isEditing && !isMarkdownPreview}
+            disabled={(isEditing || searching) && !isMarkdownPreview}
             onClick={() => onToggleMarkdownPreview(file, section)}
             title={isMarkdownPreview ? 'View as Diff' : 'View as Markdown'}
             type="button"
@@ -413,38 +423,33 @@ function CodeViewHeader({
         ) : null}
         {editActions}
         {canLoadSection && onLoadSection ? (
-          <button
+          <Button
             className="codiff-load-button"
             disabled={isSectionLoading}
             onClick={() => onLoadSection(file, section)}
-            title={isSectionLoading ? 'Loading file contents' : 'Load file contents'}
+            title="Load file contents"
             type="button"
           >
-            {isSectionLoading ? 'Loading...' : 'Load'}
-          </button>
+            Load
+          </Button>
         ) : null}
         {contextLoadState === 'error' ? (
-          <button
+          <Button
             className="codiff-load-button"
             onClick={onRetrySectionContents}
             title="Retry loading full file context"
             type="button"
           >
             Retry
-          </button>
+          </Button>
         ) : null}
         {!readOnly || allowViewedToggle ? (
-          <button
-            aria-pressed={isViewed}
-            className={`codiff-viewed-button${isViewed ? ' active' : ''}`}
-            onClick={() => onToggleViewed(file, isViewed, reviewIdentity)}
-            type="button"
-          >
-            <span aria-hidden className="codiff-viewed-checkbox">
-              {isViewed ? <Check className="codiff-viewed-check" size={10} weight="bold" /> : null}
-            </span>
-            Viewed
-          </button>
+          <Checkbox
+            checked={isViewed}
+            className="codiff-viewed"
+            label="Viewed"
+            onChange={() => onToggleViewed(file, isViewed, reviewIdentity)}
+          />
         ) : null}
       </div>
     </div>
@@ -458,7 +463,14 @@ const getGitIdentityDisplayName = (identity: GitIdentity | null) =>
   identity?.name || identity?.email || 'Git user';
 
 function ReviewAvatar({ author }: { author: PullRequestExistingReviewComment['author'] }) {
-  return <Avatar name={getReviewAuthorDisplayName(author)} size="medium" url={author.avatarUrl} />;
+  return (
+    <Avatar
+      decorative
+      name={getReviewAuthorDisplayName(author)}
+      size="medium"
+      url={author.avatarUrl}
+    />
+  );
 }
 
 function IdentityReviewAvatar({ identity }: { identity: GitIdentity | null }) {
@@ -472,7 +484,7 @@ function IdentityReviewAvatar({ identity }: { identity: GitIdentity | null }) {
   );
 }
 
-function AgentAvatar({ agentId }: { agentId: 'codex' | 'claude' | 'opencode' | 'pi' }) {
+function AgentAvatar({ agentId }: { agentId: CodiffAgentBackend }) {
   return (
     <img
       alt=""
@@ -483,14 +495,16 @@ function AgentAvatar({ agentId }: { agentId: 'codex' | 'claude' | 'opencode' | '
   );
 }
 
-const agentIconUrl = (agentId: 'codex' | 'claude' | 'opencode' | 'pi') => {
-  return agentId === 'pi'
-    ? piIconUrl
-    : agentId === 'opencode'
-      ? opencodeIconUrl
-      : agentId === 'claude'
-        ? claudeIconUrl
-        : codexIconUrl;
+const agentIconUrl = (agentId: CodiffAgentBackend) => {
+  return agentId === 'agy'
+    ? agyIconUrl
+    : agentId === 'pi'
+      ? piIconUrl
+      : agentId === 'opencode'
+        ? opencodeIconUrl
+        : agentId === 'claude'
+          ? claudeIconUrl
+          : codexIconUrl;
 };
 
 const canAskCodexForComment = (comment: ReviewComment) =>
@@ -647,7 +661,7 @@ const stripHtmlComments = (value: string) => value.replaceAll(htmlCommentPattern
 type PullRequestSource = Extract<ReviewSource, { type: 'pull-request' }>;
 const sourceTitleUpdateDebounceMs = 800;
 
-function SourceDescriptionTitle({
+export function SourceDescriptionTitle({
   canEdit,
   label,
   onUpdateTitle,
@@ -684,49 +698,35 @@ function SourceDescriptionTitle({
     return () => window.clearTimeout(timeout);
   }, [canEdit, onUpdateTitle, trimmedDraft]);
 
+  const heading = (
+    <span className={`codiff-file-path${title ? ' source-description-title' : ''}`}>
+      {title || label}
+    </span>
+  );
   if (!canEdit || !onUpdateTitle) {
-    return (
-      <span className={`codiff-file-path${title ? ' source-description-title' : ''}`}>
-        {title || label}
-      </span>
-    );
+    return heading;
   }
-
+  const reset = () => {
+    setDraft(title);
+    setError(null);
+  };
   return (
-    <textarea
-      aria-label="Edit title"
-      className={`codiff-file-path source-description-title source-description-title-editor${
-        error ? ' has-error' : ''
-      }`}
-      onBlur={() => {
-        if (!trimmedDraft) {
-          setDraft(title);
+    <Suspense fallback={heading}>
+      <TitleEditor
+        error={error}
+        onBlur={() => {
+          if (!trimmedDraft) {
+            reset();
+          }
+        }}
+        onCancel={reset}
+        onChange={(text) => {
+          setDraft(text);
           setError(null);
-        }
-      }}
-      onChange={(event: ReactChangeEvent<HTMLTextAreaElement>) => {
-        setDraft(event.target.value);
-        setError(null);
-      }}
-      onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          setDraft(title);
-          setError(null);
-          event.currentTarget.blur();
-          return;
-        }
-        if (event.key === 'Enter' && !event.shiftKey) {
-          event.preventDefault();
-          event.currentTarget.blur();
-        }
-      }}
-      rows={1}
-      spellCheck
-      title={error ?? undefined}
-      value={draft}
-      wrap="off"
-    />
+        }}
+        value={draft}
+      />
+    </Suspense>
   );
 }
 
@@ -749,21 +749,26 @@ function SourceDescriptionHeader({
   label: string;
   onToggleCollapsed: () => void;
   onUpdateTitle?: (title: string) => Promise<void> | void;
-  title: string;
+  title?: string;
 }) {
-  const editableTitle = canEditTitle === true && onUpdateTitle != null && title.length > 0;
-  const heading = (
-    <span className="codiff-file-heading">
-      <span className="codiff-file-path-row">
-        <SourceDescriptionTitle
-          canEdit={editableTitle}
-          label={label}
-          onUpdateTitle={onUpdateTitle}
-          title={title}
-        />
+  const editableTitle = canEditTitle === true && onUpdateTitle != null && !!title;
+  const heading =
+    title === undefined ? (
+      isCollapsed ? (
+        'Description'
+      ) : null
+    ) : (
+      <span className="codiff-file-heading">
+        <span className="codiff-file-path-row">
+          <SourceDescriptionTitle
+            canEdit={editableTitle}
+            label={label}
+            onUpdateTitle={onUpdateTitle}
+            title={title}
+          />
+        </span>
       </span>
-    </span>
-  );
+    );
 
   return (
     <div
@@ -865,32 +870,21 @@ function SourceDescriptionBody({
     () => sanitizeMarkdownImages(stripHtmlComments(displayedDescription)),
     [displayedDescription],
   );
-  const editorRef = useRef<MarkdownEditorHandle | null>(null);
   const canSaveEdit =
     editing && !editSubmitting && editDraft.trim() !== displayedDescription.trim();
 
   const setEditorRef = useCallback(
     (editor: MarkdownEditorHandle | null) => {
-      editorRef.current = editor;
-      if (editor && editing) {
-        requestAnimationFrame(() => {
+      if (editor && editing && !editEditorReady) {
+        const frame = requestAnimationFrame(() => {
           setEditEditorReady(true);
           editor.focus({ defaultSelection: 'rootEnd', preventScroll: true });
         });
+        return () => cancelAnimationFrame(frame);
       }
     },
-    [editing],
+    [editEditorReady, editing],
   );
-
-  useEffect(() => {
-    if (!editing) {
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      editorRef.current?.focus({ defaultSelection: 'rootEnd', preventScroll: true });
-    });
-  }, [editing]);
 
   const startEdit = useCallback(() => {
     if (!canEditDescription || editSubmitting) {
@@ -901,7 +895,7 @@ function SourceDescriptionBody({
     setEditEditorReady(false);
     setEditError(null);
     setEditing(true);
-    preloadMarkdownEditor();
+    void preloadMarkdownEditor();
   }, [canEditDescription, displayedDescription, editSubmitting]);
 
   const cancelEdit = useCallback(() => {
@@ -955,7 +949,9 @@ function SourceDescriptionBody({
         author ? '' : ' source-description-comment-anonymous'
       }`}
     >
-      {author ? <Avatar name={author.displayName} size="medium" url={author.avatarUrl} /> : null}
+      {author ? (
+        <Avatar decorative name={author.displayName} size="medium" url={author.avatarUrl} />
+      ) : null}
       <div className="review-comment-body source-description-body">
         {author || canEditDescription || editing ? (
           <div
@@ -966,33 +962,36 @@ function SourceDescriptionBody({
             <strong title={author?.title}>{author ? author.displayName : 'Description'}</strong>
             {editing ? (
               <span className="general-comment-edit-actions">
-                <button
+                <Button
                   className="review-comment-action"
                   disabled={editSubmitting}
                   onClick={cancelEdit}
+                  size="small"
                   type="button"
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   className="review-comment-action"
                   disabled={!canSaveEdit}
                   onClick={saveEdit}
+                  size="small"
                   type="button"
                 >
-                  {editSubmitting ? 'Saving' : 'Save'}
-                </button>
+                  Save
+                </Button>
               </span>
             ) : canEditDescription ? (
-              <button
+              <Button
                 className="review-comment-action"
                 onClick={startEdit}
                 onFocus={preloadMarkdownEditor}
                 onPointerEnter={preloadMarkdownEditor}
+                size="small"
                 type="button"
               >
                 Edit
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -1032,9 +1031,9 @@ function SourceDescriptionBody({
                     <SourceDescriptionEditor
                       ariaLabel="Edit source description"
                       className="review-comment-markdown-editor general-comment-markdown-editor source-description-markdown-editor"
-                      colorScheme="inherit"
                       contentClassName="review-comment-input general-comment-input"
                       density="compact"
+                      emojiShortcodes
                       onChange={setEditDraft}
                       onHeightChange={() => onLayoutReady(layoutKey)}
                       onKeyDown={handleEditKeyDown}
@@ -1071,6 +1070,7 @@ function SourceDescriptionBody({
 
 export function PullRequestSourceDescription({
   actions,
+  compactSourceDescription,
   descriptionAssetUrls,
   footer,
   keymap,
@@ -1080,6 +1080,7 @@ export function PullRequestSourceDescription({
   source,
 }: {
   actions?: ReactNode;
+  compactSourceDescription?: boolean;
   descriptionAssetUrls?: Readonly<Record<string, string>>;
   footer?: ReactNode;
   keymap?: CodiffKeymap;
@@ -1089,7 +1090,7 @@ export function PullRequestSourceDescription({
   source: PullRequestSource;
 }) {
   const sourceDescription = source.description?.trimEnd() ?? '';
-  const sourceTitle = source.title?.trim() ?? '';
+  const sourceTitle = compactSourceDescription ? undefined : (source.title?.trim() ?? '');
   const sourceDescriptionHasBody = sourceDescription.length > 0;
   const sourceAuthor = source.author ? getPullRequestDescriptionAuthor(source.author) : undefined;
   const canEditDescription = source.canEditDescription === true && onUpdateDescription != null;
@@ -1097,7 +1098,7 @@ export function PullRequestSourceDescription({
     (source.canEditTitle === true || source.canEditDescription === true) && onUpdateTitle != null;
   const [collapsed, setCollapsed] = useState(false);
 
-  if (!sourceDescription && !sourceTitle) {
+  if (!sourceDescription && !sourceTitle && !canEditDescription) {
     return null;
   }
 
@@ -1105,7 +1106,7 @@ export function PullRequestSourceDescription({
   const layoutKey = `source-description-panel:${source.provider ?? ''}:${source.url}:${sourceTitle}:${sourceDescription}:${source.author?.login ?? ''}:${source.author?.avatarUrl ?? ''}:${isCollapsed ? 'collapsed' : 'open'}`;
 
   return (
-    <div className="codiff-source-description-panel">
+    <div className="codiff-source-description-panel" data-compact={compactSourceDescription}>
       <SourceDescriptionHeader
         actions={actions}
         canCollapse={sourceDescriptionHasBody || canEditDescription}
@@ -1298,28 +1299,23 @@ function ImageDiffPreview({
       <div className="codiff-image-preview-toolbar">
         <span className="codiff-image-preview-title">Image</span>
         {canCompare ? (
-          <div className="codiff-image-preview-mode" role="group">
-            <button
-              aria-label="Slider image comparison"
-              aria-pressed={effectiveMode === 'slider'}
-              className={effectiveMode === 'slider' ? 'active' : ''}
-              onClick={() => setMode('slider')}
-              title="Slider"
-              type="button"
-            >
-              <SquareSplitVertical aria-hidden size={16} weight="bold" />
-            </button>
-            <button
-              aria-label="Side-by-side image view"
-              aria-pressed={effectiveMode === 'side-by-side'}
-              className={effectiveMode === 'side-by-side' ? 'active' : ''}
-              onClick={() => setMode('side-by-side')}
-              title="Side-by-side"
-              type="button"
-            >
-              <Columns aria-hidden size={16} weight="bold" />
-            </button>
-          </div>
+          <SegmentedControl<ImagePreviewMode>
+            label="Image comparison"
+            onChange={setMode}
+            options={[
+              {
+                ariaLabel: 'Slider image comparison',
+                label: <SquareSplitVertical aria-hidden size={16} weight="bold" />,
+                value: 'slider',
+              },
+              {
+                ariaLabel: 'Side-by-side image view',
+                label: <Columns aria-hidden size={16} weight="bold" />,
+                value: 'side-by-side',
+              },
+            ]}
+            value={effectiveMode}
+          />
         ) : null}
       </div>
       {effectiveMode === 'slider' && oldImage && newImage ? (
@@ -1394,6 +1390,33 @@ function ImageDiffPreview({
   );
 }
 
+const formatReviewHeaderLine = (lineNumber: number, side: ReviewComment['side']) =>
+  side === 'deletions' ? `Old L${lineNumber}` : `L${lineNumber}`;
+
+const getReviewCommentHeaderLineLabel = (
+  comment: Pick<ReviewComment, 'anchor' | 'lineNumber' | 'side' | 'startLineNumber' | 'startSide'>,
+) => {
+  if (isFileReviewComment(comment) || comment.lineNumber == null) {
+    return 'File';
+  }
+
+  const endLine = comment.lineNumber;
+  const startLine = comment.startLineNumber;
+  const startSide = comment.startSide ?? comment.side;
+  if (startLine == null || (startLine === endLine && startSide === comment.side)) {
+    return formatReviewHeaderLine(endLine, comment.side);
+  }
+
+  if (startSide === comment.side) {
+    return `${formatReviewHeaderLine(startLine, comment.side)}–L${endLine}`;
+  }
+
+  return `${formatReviewHeaderLine(startLine, startSide)} to ${formatReviewHeaderLine(
+    endLine,
+    comment.side,
+  )}`;
+};
+
 function ReviewCommentEditor({
   agentId,
   agentLabel,
@@ -1413,7 +1436,7 @@ function ReviewCommentEditor({
   onUpdateComment,
   supportsReviewCommentActions,
 }: {
-  agentId: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentId: CodiffAgentBackend;
   agentLabel: string;
   comment: ReviewComment;
   displayName: string;
@@ -1431,6 +1454,8 @@ function ReviewCommentEditor({
   onUpdateComment: (commentId: string, body: string) => void;
   supportsReviewCommentActions: boolean;
 }) {
+  const replyAgentId = comment.codexReply?.agentId ?? agentId;
+  const replyAgentLabel = getAgentLabel(replyAgentId);
   const [editState, setEditState] = useState(() => ({
     commentId: comment.id,
     draft: comment.body,
@@ -1478,6 +1503,7 @@ function ReviewCommentEditor({
         };
   const editingExistingComment = effectiveEditState.editing;
   const editDraft = effectiveEditState.draft;
+  usePendingReviewDraft(editingExistingComment && editDraft.trim() !== displayedBody.trim());
   const editError = effectiveEditState.error;
   const editSubmitting = effectiveEditState.submitting;
   const editEditorReady =
@@ -1523,35 +1549,28 @@ function ReviewCommentEditor({
     },
     [comment.id],
   );
+  // Blur and action callbacks may run in the same turn as the final edit.
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => {
+    latestDraft.current = draft;
+  }, [draft, comment.id]);
   const flushDraft = useCallback(() => {
-    setDraftState((current) =>
-      current.commentId === comment.id
-        ? {
-            ...current,
-            commentBody: comment.body,
-            dirty: false,
-            draft,
-          }
-        : {
-            commentBody: comment.body,
-            commentId: comment.id,
-            dirty: false,
-            draft,
-          },
-    );
-    if (!comment.isReadOnly && draft !== comment.body) {
-      onUpdateComment(comment.id, draft);
+    const body = latestDraft.current;
+    setDraftState({
+      commentBody: comment.body,
+      commentId: comment.id,
+      dirty: false,
+      draft: body,
+    });
+    if (!comment.isReadOnly && body !== comment.body) {
+      onUpdateComment(comment.id, body);
     }
-    return withCommentBody(comment, draft);
-  }, [comment, draft, onUpdateComment]);
+    return withCommentBody(comment, body);
+  }, [comment, onUpdateComment]);
   const handleChange = useCallback(
     (draft: string) => {
-      setDraftState((current) => ({
-        commentBody: comment.body,
-        commentId: comment.id,
-        dirty: true,
-        draft,
-      }));
+      latestDraft.current = draft;
+      setDraftState({ commentBody: comment.body, commentId: comment.id, dirty: true, draft });
       onCommentDraftChange?.({ body: draft, id: comment.id });
     },
     [comment.body, comment.id, onCommentDraftChange],
@@ -1651,8 +1670,8 @@ function ReviewCommentEditor({
   ]);
 
   const handleBlur = useCallback(() => {
-    onCommentBlur(comment, draft, flushDraft);
-  }, [comment, draft, flushDraft, onCommentBlur]);
+    onCommentBlur(comment, latestDraft.current, flushDraft);
+  }, [comment, flushDraft, onCommentBlur]);
 
   // Local reviews have nothing to submit a comment to, so adding one means
   // finishing it the way clicking away does. `MarkdownEditorHandle` exposes no
@@ -1755,52 +1774,68 @@ function ReviewCommentEditor({
             }${comment.isReadOnly ? ' read-only' : ''}`}
           >
             <strong>{displayName}</strong>
+            <span className="review-comment-line-label">
+              {getReviewCommentHeaderLineLabel(comment)}
+              {comment.feedback?.body === draft && (
+                <span title={comment.feedback.status}>
+                  <Check aria-label={comment.feedback.status} size={13} weight="bold" />
+                </span>
+              )}
+            </span>
             {editingExistingComment ? (
               <span className="general-comment-edit-actions">
-                <button
+                <Button
                   className="review-comment-action"
                   disabled={editSubmitting}
                   onClick={handleCancelEdit}
+                  size="small"
                   type="button"
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   className="review-comment-action"
                   disabled={!canSaveEdit}
                   onClick={handleSaveEdit}
+                  size="small"
                   type="button"
                 >
-                  {editSubmitting ? 'Saving' : 'Save'}
-                </button>
+                  Save
+                </Button>
               </span>
             ) : canEditExistingComment ? (
-              <button
+              <Button
                 className="review-comment-action"
                 onClick={handleStartEdit}
                 onFocus={preloadMarkdownEditor}
                 onPointerEnter={preloadMarkdownEditor}
+                size="small"
                 type="button"
               >
                 Edit
-              </button>
+              </Button>
             ) : null}
             {comment.isReadOnly && comment.canDelete ? (
-              <button
+              <Button
                 aria-label="Delete comment"
                 className="review-comment-delete"
+                icon={
+                  <X aria-hidden className="review-comment-delete-icon" size={14} weight="bold" />
+                }
+                iconOnly
                 onClick={() => onDeleteComment(comment.id)}
+                size="small"
                 title="Delete comment"
                 type="button"
-              >
-                <X aria-hidden className="review-comment-delete-icon" size={14} weight="bold" />
-              </button>
+                variant="quiet"
+              />
             ) : null}
             {!comment.isReadOnly && onAskCodex ? (
-              <button
+              <Button
                 className="review-comment-action"
                 disabled={!canAskCodex}
                 onClick={handleAskCodex}
+                size="small"
                 title={
                   canAskCodex
                     ? `Ask ${agentLabel} (${getShortcutLabel(keymap, 'askAgent')})`
@@ -1816,13 +1851,14 @@ function ReviewCommentEditor({
                   src={agentIconUrl(agentId)}
                 />
                 Ask
-              </button>
+              </Button>
             ) : null}
             {supportsReviewCommentActions && !comment.isReadOnly ? (
-              <button
+              <Button
                 className="review-comment-action"
                 disabled={!commentCanSubmit}
                 onClick={handleSubmitComment}
+                size="small"
                 title={
                   commentCanSubmit ? 'Submit review comment' : 'Write a note before commenting'
                 }
@@ -1834,19 +1870,23 @@ function ReviewCommentEditor({
                   size={14}
                   weight="bold"
                 />
-                {comment.remoteSubmit?.status === 'submitting' ? 'Sending' : 'Comment'}
-              </button>
+                Comment
+              </Button>
             ) : null}
             {!comment.isReadOnly ? (
-              <button
+              <Button
                 aria-label="Delete comment"
                 className="review-comment-delete"
+                icon={
+                  <X aria-hidden className="review-comment-delete-icon" size={14} weight="bold" />
+                }
+                iconOnly
                 onClick={() => onDeleteComment(comment.id)}
+                size="small"
                 title="Delete comment"
                 type="button"
-              >
-                <X aria-hidden className="review-comment-delete-icon" size={14} weight="bold" />
-              </button>
+                variant="quiet"
+              />
             ) : null}
           </div>
           {editingExistingComment ? (
@@ -1886,9 +1926,9 @@ function ReviewCommentEditor({
                         comment,
                       )}`}
                       className="review-comment-markdown-editor"
-                      colorScheme="inherit"
                       contentClassName="review-comment-input"
                       density="compact"
+                      emojiShortcodes
                       onChange={handleEditDraftChange}
                       onKeyDown={handleEditKeyDown}
                       readOnly={editSubmitting}
@@ -1916,9 +1956,9 @@ function ReviewCommentEditor({
               <MarkdownEditor
                 ariaLabel={`Comment on ${comment.filePath} ${getReviewCommentLineLabel(comment)}`}
                 className="review-comment-markdown-editor"
-                colorScheme="inherit"
                 contentClassName="review-comment-input"
                 density="compact"
+                emojiShortcodes
                 onBlur={handleBlur}
                 onChange={handleChange}
                 onFocus={handleFocus}
@@ -1938,10 +1978,10 @@ function ReviewCommentEditor({
       </div>
       {comment.codexReply ? (
         <div className="review-comment codex">
-          <AgentAvatar agentId={agentId} />
+          <AgentAvatar agentId={replyAgentId} />
           <div className="review-comment-body codex">
             <div className="review-comment-header codex">
-              <strong>{agentLabel}</strong>
+              <strong>{replyAgentLabel}</strong>
             </div>
             <div
               className={`review-comment-codex-reply${
@@ -1949,10 +1989,10 @@ function ReviewCommentEditor({
               }${comment.codexReply.status === 'error' ? ' error' : ''}`}
             >
               {comment.codexReply.status === 'loading' ? (
-                <span className="review-comment-codex-loading">Waiting for {agentLabel}…</span>
+                <span className="review-comment-codex-loading">Waiting for {replyAgentLabel}…</span>
               ) : (
                 <ReadOnlyMarkdown
-                  ariaLabel={`${agentLabel} reply`}
+                  ariaLabel={`${replyAgentLabel} reply`}
                   className="review-comment-codex-reply-markdown"
                   density="compact"
                   value={comment.codexReply.body ?? comment.codexReply.error ?? ''}
@@ -2016,7 +2056,7 @@ function ReviewCommentThreadGroup({
   onUpdateComment,
   supportsReviewCommentActions,
 }: {
-  agentId: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentId: CodiffAgentBackend;
   agentLabel: string;
   comments: ReadonlyArray<ReviewComment>;
   focusCommentId: string | null;
@@ -2096,7 +2136,7 @@ function ReviewCommentThreadGroup({
 
   const threadContent = (
     <>
-      {comments.map((comment) => {
+      {renderComments(comments, (comment) => {
         const displayName = comment.author
           ? getReviewAuthorDisplayName(comment.author)
           : getGitIdentityDisplayName(identity);
@@ -2131,19 +2171,21 @@ function ReviewCommentThreadGroup({
           ) : null}
           <div className="review-comment-thread-actions">
             {canReplyToThread ? (
-              <button className="review-comment-action" onClick={handleReply} type="button">
-                Reply
-              </button>
-            ) : null}
-            {canResolveThread ? (
-              <button
+              <Button
                 className="review-comment-action"
-                disabled={resolving}
-                onClick={handleResolve}
+                onClick={handleReply}
+                size="small"
                 type="button"
               >
-                {resolving ? 'Saving' : effectiveThreadResolved ? 'Reopen' : 'Resolve'}
-              </button>
+                Reply
+              </Button>
+            ) : null}
+            {canResolveThread ? (
+              <ThreadResolutionButton
+                onClick={handleResolve}
+                resolved={effectiveThreadResolved}
+                resolving={resolving}
+              />
             ) : null}
           </div>
         </div>
@@ -2188,7 +2230,7 @@ function ReviewAnnotation({
   onUpdateComment,
   supportsReviewCommentActions,
 }: {
-  agentId: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentId: CodiffAgentBackend;
   agentLabel: string;
   annotation: DiffLineAnnotation<ReviewCommentAnnotationMetadata>;
   comments: ReadonlyArray<ReviewComment>;
@@ -2413,17 +2455,6 @@ const reviewCommentAnchorIsVisibleInFileDiff = (
   !isLineReviewComment(comment) ||
   lineIsVisibleInFileDiff(fileDiff, comment.side, comment.lineNumber);
 
-const diffSearchMatchIsVisibleInFileDiff = (match: DiffSearchMatch, fileDiff: FileDiffMetadata) => {
-  if (match.lineNumber == null) {
-    return true;
-  }
-
-  return match.side
-    ? lineIsVisibleInFileDiff(fileDiff, match.side, match.lineNumber)
-    : lineIsVisibleInFileDiff(fileDiff, 'additions', match.lineNumber) ||
-        lineIsVisibleInFileDiff(fileDiff, 'deletions', match.lineNumber);
-};
-
 const dedupeReviewComments = (
   comments: ReadonlyArray<ReviewComment>,
 ): ReadonlyArray<ReviewComment> => {
@@ -2450,39 +2481,6 @@ const groupReviewCommentsBySection = (comments: ReadonlyArray<ReviewComment>) =>
     }
   }
   return map;
-};
-
-type RenderedSearchTarget = {
-  fileDiff: FileDiffMetadata;
-  itemId: string;
-  path: string;
-};
-
-const resolveRenderedSearchMatch = (
-  match: DiffSearchMatch | null,
-  itemMetadata: ReadonlyMap<string, CodeViewItemMetadata>,
-  searchTargetsByBaseItemId: ReadonlyMap<string, ReadonlyArray<RenderedSearchTarget>>,
-): DiffSearchMatch | null => {
-  if (!match) {
-    return null;
-  }
-
-  if (itemMetadata.has(match.itemId)) {
-    return match;
-  }
-
-  const candidates = searchTargetsByBaseItemId.get(match.itemId) ?? [];
-  const candidate =
-    candidates.find(
-      (candidate) =>
-        candidate.path === match.filePath &&
-        diffSearchMatchIsVisibleInFileDiff(match, candidate.fileDiff),
-    ) ??
-    candidates.find((candidate) => candidate.path === match.filePath) ??
-    candidates.find((candidate) => diffSearchMatchIsVisibleInFileDiff(match, candidate.fileDiff)) ??
-    candidates[0];
-
-  return candidate ? { ...match, itemId: candidate.itemId } : null;
 };
 
 // Estimate the rendered row index of a file line inside a diff item so comment
@@ -2614,17 +2612,19 @@ const isSameSelection = (a: SelectedLineRange, b: SelectedLineRange) =>
   a.start === b.start && a.end === b.end && a.side === b.side;
 
 export function ReviewCodeView({
-  activeSearchMatch,
   agentId,
   agentLabel,
   allowViewedToggle = false,
   blocks,
-  bottomInset = codeViewLayout.paddingBottom,
+  bottomInset: customBottomInset,
+  captureAnchorRef,
   codeEditingStore,
-  codeQualityFindings = [],
+  codeQualityFindings = emptyFindings,
   collapsed,
   comments,
   commitMetadata,
+  compactSourceDescription,
+  copyPath,
   diffLineHeight = DIFF_LINE_HEIGHT,
   diffStyle,
   disableWorkerPool = false,
@@ -2633,8 +2633,8 @@ export function ReviewCodeView({
   files,
   focusCommentId,
   focusCommentRequest,
-  forceExpandedPaths,
   gitIdentity,
+  highlighterOptions: configuredHighlighterOptions,
   hunkNavigation,
   initialMarkdownPreviewSectionIds = emptyMarkdownPreviewSectionIds,
   isReadOnly = false,
@@ -2647,6 +2647,7 @@ export function ReviewCodeView({
   onCreateComment,
   onDeleteComment,
   onFindDefinitions,
+  onLeave,
   onLoadImageContent,
   onLoadSection,
   onLoadSectionContents,
@@ -2656,6 +2657,7 @@ export function ReviewCodeView({
   onRefreshMarkdown,
   onResolveThread = noopResolveThread,
   onSaveCommentEdit,
+  onSearchStateChange,
   onSelectPathFromScroll,
   onSubmitComment,
   onToggleCollapsed,
@@ -2667,7 +2669,7 @@ export function ReviewCodeView({
   renderMarkdownAs = 'preview',
   reviewIdentityByPath,
   scrollTarget,
-  searchQuery,
+  searchRequest = null,
   selectedPath,
   showSourceDescription = true,
   showWhitespace,
@@ -2681,17 +2683,19 @@ export function ReviewCodeView({
   walkthroughNotes,
   wordWrap,
 }: {
-  activeSearchMatch: DiffSearchMatch | null;
-  agentId: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentId: CodiffAgentBackend;
   agentLabel: string;
   allowViewedToggle?: boolean;
   blocks?: ReadonlyArray<ReviewDiffBlock>;
   bottomInset?: number;
+  captureAnchorRef?: Ref<() => ReviewScrollTarget['anchor']>;
   codeEditingStore?: CodeEditingStore;
   codeQualityFindings?: ReadonlyArray<PullRequestCodeQualityFinding>;
   collapsed: ReadonlySet<string>;
   comments: ReadonlyArray<ReviewComment>;
   commitMetadata: CommitMetadata | null;
+  compactSourceDescription?: boolean;
+  copyPath?: (path: string) => string;
   diffLineHeight?: number;
   diffStyle: CodiffDiffStyle;
   disableWorkerPool?: boolean;
@@ -2700,8 +2704,8 @@ export function ReviewCodeView({
   files: ReadonlyArray<ChangedFile>;
   focusCommentId: string | null;
   focusCommentRequest: number;
-  forceExpandedPaths: ReadonlySet<string>;
   gitIdentity: GitIdentity | null;
+  highlighterOptions?: CodeHighlighterOptions;
   hunkNavigation: HunkNavigationRequest | null;
   initialMarkdownPreviewSectionIds?: ReadonlySet<string>;
   isReadOnly?: boolean;
@@ -2714,6 +2718,7 @@ export function ReviewCodeView({
   onCreateComment: (comment: Omit<ReviewComment, 'body' | 'id'>) => void;
   onDeleteComment: (commentId: string) => void;
   onFindDefinitions?: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
+  onLeave?: (anchor: ReviewScrollTarget['anchor']) => void;
   onLoadImageContent?: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => void;
   onLoadSectionContents?: (file: ChangedFile, section: DiffSection) => Promise<FileDiffLoadedFiles>;
@@ -2723,6 +2728,7 @@ export function ReviewCodeView({
   onRefreshMarkdown?: (file: ChangedFile, section: DiffSection) => Promise<boolean>;
   onResolveThread?: (threadId: string, resolved: boolean) => Promise<void> | void;
   onSaveCommentEdit: (commentId: string, body: string) => Promise<void> | void;
+  onSearchStateChange?: (state: SearchPanelState | undefined) => void;
   onSelectPathFromScroll: (viewer: CodeViewInstance) => void;
   onSubmitComment: (commentId: string) => void;
   onToggleCollapsed: (file: ChangedFile, isCollapsed: boolean, reviewKey: string) => void;
@@ -2734,7 +2740,7 @@ export function ReviewCodeView({
   renderMarkdownAs?: CodiffPreferences['renderMarkdownAs'];
   reviewIdentityByPath?: ReadonlyMap<string, ReviewIdentity>;
   scrollTarget: ReviewScrollTarget | null;
-  searchQuery: string;
+  searchRequest?: ReviewSearchRequest | null;
   selectedPath: string | null;
   showSourceDescription?: boolean;
   showWhitespace: boolean;
@@ -2748,8 +2754,28 @@ export function ReviewCodeView({
   walkthroughNotes: ReadonlyMap<string, WalkthroughNote>;
   wordWrap: boolean;
 }) {
+  const highlighterOptions = configuredHighlighterOptions ?? workerHighlighterOptions;
   const codeViewRef = useRef<CodeViewHandle<ReviewAnnotationMetadata, undefined>>(null);
+  useImperativeHandle(captureAnchorRef, () => () => codeViewRef.current?.captureScrollAnchor(), []);
+  // Fork: a host can remember where the reader was when it replaces the diff.
+  useLayoutEffect(
+    () =>
+      onLeave &&
+      // This cleanup runs before the viewer inside unmounts.
+      (() => onLeave(codeViewRef.current?.captureScrollAnchor())),
+    [onLeave],
+  );
   const [codeViewElement, setCodeViewElement] = useState<HTMLDivElement | null>(null);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  // Even a collapsed last file must be able to reach the active-file boundary.
+  const bottomInset =
+    customBottomInset ??
+    (files.length > 1
+      ? Math.max(
+          codeViewLayout.paddingBottom,
+          viewportHeight - codeViewItemMetrics.diffHeaderHeight - DEFAULT_PADDING,
+        )
+      : codeViewLayout.paddingBottom);
   const [compactHeaders, setCompactHeaders] = useState(false);
   useLayoutEffect(() => {
     if (!codeViewElement) {
@@ -2758,6 +2784,7 @@ export function ReviewCodeView({
     const measure = () => {
       const width = codeViewElement.getBoundingClientRect().width;
       if (width > 0) {
+        setViewportHeight(codeViewElement.clientHeight);
         setCompactHeaders(width <= 760);
       }
     };
@@ -2784,16 +2811,15 @@ export function ReviewCodeView({
   const deferredTimersRef = useRef<Set<number>>(new Set());
   const handledScrollRequestRef = useRef<number | null>(null);
   const handledHunkNavRef = useRef<number | null>(hunkNavigation?.request ?? null);
+  const handledSearchRequestRef = useRef<number | null>(null);
+  const [hasSearchQuery, setHasSearchQuery] = useState(false);
+  const [pathMatch, setPathMatch] = useState<PathMatch>();
   const emptyCommentDeleteTimersRef = useRef<Map<string, number>>(new Map());
   const activePointerIdsRef = useRef(new Set<number>());
   const pendingCommentBlursRef = useRef(new Map<string, () => void>());
   const pendingCommentBlurTimerRef = useRef<number | null>(null);
   const focusedCommentEditorIdRef = useRef<string | null>(null);
   const definitionHighlightFrameRef = useRef<number | null>(null);
-  const highlightFrameRef = useRef<number | null>(null);
-  const lastScrolledSearchMatchRef = useRef<{ itemId: string; match: DiffSearchMatch } | null>(
-    null,
-  );
   const ignoreNextLineSelectionEndRef = useRef(false);
   const navigatedSelectionRef = useRef<CodeViewLineSelection | null>(null);
   const [markdownPreviewSections, setMarkdownPreviewSections] = useState<
@@ -2827,7 +2853,7 @@ export function ReviewCodeView({
   const [commentLayoutPassByItem, setCommentLayoutPassByItem] = useState<
     Readonly<Record<string, number>>
   >({});
-  const [selectedLines, setSelectedLines] = useState<CodeViewLineSelection | null>(null);
+  const [selectedLineItemId, setSelectedLineItemId] = useState<string | null>(null);
   const [definitionLookup, setDefinitionLookup] = useState<{
     anchor: { x: number; y: number };
     identifier: string;
@@ -2843,6 +2869,9 @@ export function ReviewCodeView({
     setDefinitionLookup(null);
   }
   const selectedLinesRef = useRef<CodeViewLineSelection | null>(null);
+  const activeCommentHighlightRef = useRef<ActiveCommentLineHighlight | null>(null);
+  const selectingItemElementRef = useRef<HTMLElement | null>(null);
+  const selectingItemIdRef = useRef<string | null>(null);
   const commitMessageMetadata = source.type === 'commit' ? commitMetadata : null;
   const shouldShowCommitMessage = commitMessageMetadata != null;
   const shouldShowSourceDescription = showSourceDescription && source.type === 'pull-request';
@@ -2868,9 +2897,11 @@ export function ReviewCodeView({
       : undefined;
   const sourceTitle = shouldShowCommitMessage
     ? commitMessageMetadata.subject.trim() || commitMessageMetadata.shortRef
-    : shouldShowSourceDescription
-      ? (source.title?.trim() ?? '')
-      : '';
+    : compactSourceDescription
+      ? undefined
+      : shouldShowSourceDescription
+        ? (source.title?.trim() ?? '')
+        : '';
   const sourceDescriptionItemId =
     shouldShowCommitMessage && source.type === 'commit'
       ? `commit-message:${source.ref}`
@@ -2899,6 +2930,15 @@ export function ReviewCodeView({
   const stickyHeaderFrameRef = useRef<number | null>(null);
 
   const reviewBlocks = useMemo(() => blocks ?? createFileReviewBlocks(files), [blocks, files]);
+  // Most reviews can search the existing items without rebuilding the viewer.
+  const hasSearchableSectionsOutsideView = useMemo(
+    () =>
+      reviewBlocks.some(
+        ({ file }) => file && (file.sections.length > 1 || isMarkdownFilePath(file.path)),
+      ),
+    [reviewBlocks],
+  );
+  const showSearchSections = hasSearchQuery && hasSearchableSectionsOutsideView;
   const commentLookup = useMemo(() => {
     const map = new Map<string, ReviewComment>();
     for (const comment of comments) {
@@ -2940,12 +2980,12 @@ export function ReviewCodeView({
 
   const {
     commentTargetById,
+    fileDiffByItemId,
     firstItemByBlockId,
     firstItemByPath,
     itemBlockId,
     itemMetadata,
     items,
-    searchTargetsByBaseItemId,
     selectedHeaderItemIds,
   } = useMemo(() => {
     const nextItems: Array<CodeViewItem<ReviewAnnotationMetadata>> = [];
@@ -2953,11 +2993,11 @@ export function ReviewCodeView({
       string,
       { id: string; lineNumber?: number; side?: 'additions' | 'deletions' }
     >();
+    const nextFileDiffByItemId = new Map<string, FileDiffMetadata>();
     const nextFirstItemByBlockId = new Map<string, string>();
     const nextFirstItemByPath = new Map<string, string>();
     const nextItemBlockId = new Map<string, string>();
     const nextItemMetadata = new Map<string, CodeViewItemMetadata>();
-    const nextSearchTargetsByBaseItemId = new Map<string, Array<RenderedSearchTarget>>();
     const nextSelectedHeaderItemIds = new Set<string>();
     const fontLayoutKey = `line-height:${diffLineHeight}`;
 
@@ -3000,34 +3040,34 @@ export function ReviewCodeView({
       const reviewKey = reviewIdentity.key;
       const isViewed = isReviewIdentityViewed(viewed, reviewIdentity);
       const isCollapsed =
-        !forceExpandedPaths.has(file.path) &&
         !expandedReviewKeys.has(reviewKey) &&
         (isViewed || collapsed.has(reviewKey) || isGeneratedWalkthroughFile(file));
       const visibleSections = getVisibleDiffSections(file, showWhitespace);
       const lineCount = getDiffLineCountFromVisibleSections(visibleSections);
-      const sections = isCollapsed ? visibleSections.slice(0, 1) : visibleSections;
+      // CodeView can reveal collapsed items, but it can't search omitted sections
+      // or the blank placeholder backing a rendered Markdown annotation.
+      const sections =
+        isCollapsed && !showSearchSections ? visibleSections.slice(0, 1) : visibleSections;
       const walkthroughNote = getBlockWalkthroughNote(block, walkthroughNotes);
       const blockCommentsBySection = groupReviewCommentsBySection(block.comments ?? []);
 
       for (const [index, { fileDiff, section }] of sections.entries()) {
-        const baseItemId = getItemId(section);
         const id = getBlockItemId(block, section);
         nextItemBlockId.set(id, block.id);
-        const searchTargets = nextSearchTargetsByBaseItemId.get(baseItemId) ?? [];
-        searchTargets.push({ fileDiff, itemId: id, path: file.path });
-        nextSearchTargetsByBaseItemId.set(baseItemId, searchTargets);
+        nextFileDiffByItemId.set(id, fileDiff);
         const markdownPreview = getMarkdownPreviewContents(file, section, fileDiff);
         const canRenderImage =
           onLoadImageContent != null && canRenderImagePreview(file.path, section);
         const canRenderMarkdown = markdownPreview != null;
         const canEditMarkdown =
           canRenderMarkdown &&
+          !window.codiff?.webPanel &&
           !isReadOnly &&
           isEditableWorkingTreeSection(source.type, file, section);
         const isMarkdownPreview =
           canRenderMarkdown &&
+          (!showSearchSections || editingMarkdownSections.has(section.id)) &&
           (markdownPreviewSections.get(section.id) ?? renderMarkdownAs === 'preview');
-        const isSelected = block.fileSelected ?? block.selected ?? selectedPath === file.path;
         const reviewVersionPrefix = `${isMarkdownFilePath(file.path) ? markdownContentsVersion : 0}:${itemVersionByKey[reviewKey] ?? 0}:${block.id}:${
           reviewIdentity.fingerprint
         }:${reviewKey}:${section.id}:${commentLayoutPassByItem[id] ?? 0}`;
@@ -3115,7 +3155,7 @@ export function ReviewCodeView({
           file,
           isCollapsed,
           isMarkdownPreview,
-          isSelected,
+          isSelected: block.fileSelected ?? block.selected,
           isViewed,
           lineCount,
           reviewIdentity,
@@ -3199,7 +3239,7 @@ export function ReviewCodeView({
           id,
           type: 'diff',
           version: getItemVersion(
-            `${reviewVersionPrefix}:${sectionStateVersionKey}:${
+            `${reviewVersionPrefix}:${fileDiff.cacheKey ?? ''}:${sectionStateVersionKey}:${
               showWhitespace ? 'ws' : 'ignore-ws'
             }:${diffStyle}:${getReviewCommentsDigest(sectionComments)}:${codeQualityAnnotations
               .map(({ metadata }) =>
@@ -3215,12 +3255,12 @@ export function ReviewCodeView({
 
     return {
       commentTargetById: nextCommentTargetById,
+      fileDiffByItemId: nextFileDiffByItemId,
       firstItemByBlockId: nextFirstItemByBlockId,
       firstItemByPath: nextFirstItemByPath,
       itemBlockId: nextItemBlockId,
       itemMetadata: nextItemMetadata,
       items: nextItems,
-      searchTargetsByBaseItemId: nextSearchTargetsByBaseItemId,
       selectedHeaderItemIds: nextSelectedHeaderItemIds,
     };
   }, [
@@ -3231,7 +3271,6 @@ export function ReviewCodeView({
     diffLineHeight,
     diffStyle,
     expandedReviewKeys,
-    forceExpandedPaths,
     getAnnotations,
     getPlaceholderFile,
     imagePreviewLayoutPassBySection,
@@ -3244,7 +3283,7 @@ export function ReviewCodeView({
     onLoadImageContent,
     renderMarkdownAs,
     reviewBlocks,
-    selectedPath,
+    showSearchSections,
     showWhitespace,
     source.type,
     viewed,
@@ -3344,19 +3383,30 @@ export function ReviewCodeView({
     ];
   }, [getPlaceholderFile, items, shouldShowCommitMessage, sourceDescriptionItemId]);
 
-  const highlightedCodeItems = codeViewItems.filter(
-    (item) => itemMetadata.get(item.id)?.isSelected,
+  // Path selection changes while scrolling. Keep it out of the expensive
+  // item/annotation build and retain explicit walkthrough selections.
+  const isSelected = useCallback(
+    (meta: CodeViewItemMetadata | undefined) =>
+      meta != null && (meta.isSelected ?? meta.file.path === selectedPath),
+    [selectedPath],
   );
+  const highlightedCodeItems = useMemo(
+    () => codeViewItems.filter((item) => isSelected(itemMetadata.get(item.id))),
+    [codeViewItems, isSelected, itemMetadata],
+  );
+  const effectiveSelectedLineItemId = isReadOnly ? null : selectedLineItemId;
   const selectedCodeItemId =
     highlightedCodeItems.find(
       (item) =>
-        item.id === selectedLines?.id && itemMetadata.get(item.id)?.section.kind === 'unstaged',
+        item.id === effectiveSelectedLineItemId &&
+        itemMetadata.get(item.id)?.section.kind === 'unstaged',
     )?.id ??
     highlightedCodeItems.find((item) => itemMetadata.get(item.id)?.section.kind === 'unstaged')
       ?.id ??
     highlightedCodeItems[0]?.id;
   const codeEditing = useCodeEditing({
     codeViewRef,
+    highlighterOptions,
     items: codeViewItems,
     keymap,
     onLoadSectionContents,
@@ -3469,16 +3519,87 @@ export function ReviewCodeView({
     startCodeEdit,
   ]);
 
+  const selectNavigatedLines = useCallback((selection: CodeViewLineSelection) => {
+    navigatedSelectionRef.current = selection;
+    selectedLinesRef.current = selection;
+    setSelectedLineItemId(selection.id);
+    codeViewRef.current?.setSelectedLines(selection);
+  }, []);
+
   const clearCommentLineHighlight = useCallback(() => {
     codeViewRef.current?.clearSelectedLines();
     navigatedSelectionRef.current = null;
-    setSelectedLines(null);
+    selectedLinesRef.current = null;
+    setSelectedLineItemId(null);
   }, []);
 
-  const resolvedActiveSearchMatch = useMemo(
-    () => resolveRenderedSearchMatch(activeSearchMatch, itemMetadata, searchTargetsByBaseItemId),
-    [activeSearchMatch, itemMetadata, searchTargetsByBaseItemId],
+  useEffect(() => {
+    if (isReadOnly) {
+      codeViewRef.current?.clearSelectedLines();
+      navigatedSelectionRef.current = null;
+      selectedLinesRef.current = null;
+    }
+  }, [isReadOnly]);
+
+  const syncActiveCommentHighlight = useCallback(
+    (renderedItems?: ReadonlyArray<{ element: HTMLElement; id: string }>) => {
+      const targets = renderedItems ?? codeViewRef.current?.getInstance()?.getRenderedItems();
+      if (!targets) {
+        return;
+      }
+      applyActiveCommentLineHighlight(targets, activeCommentHighlightRef.current);
+    },
+    [],
   );
+
+  const setActiveCommentHighlight = useCallback(
+    (next: ActiveCommentLineHighlight | null) => {
+      if (!next && !activeCommentHighlightRef.current) {
+        return;
+      }
+      activeCommentHighlightRef.current = next;
+      syncActiveCommentHighlight();
+    },
+    [syncActiveCommentHighlight],
+  );
+
+  const clearLineSelectingHost = useCallback(() => {
+    selectingItemElementRef.current?.removeAttribute('data-codiff-line-selecting');
+    selectingItemElementRef.current = null;
+    selectingItemIdRef.current = null;
+  }, []);
+
+  const updateLineSelectingHost = useCallback(
+    (itemId: string, range: SelectedLineRange | null) => {
+      if (!range) {
+        clearLineSelectingHost();
+        return;
+      }
+      if (selectingItemIdRef.current === itemId && selectingItemElementRef.current?.isConnected) {
+        return;
+      }
+      clearLineSelectingHost();
+      const element = codeViewRef.current
+        ?.getInstance()
+        ?.getRenderedItems()
+        .find((entry) => entry.id === itemId)?.element;
+      if (!element) {
+        return;
+      }
+      selectingItemElementRef.current = element;
+      selectingItemIdRef.current = itemId;
+      element.setAttribute('data-codiff-line-selecting', '');
+    },
+    [clearLineSelectingHost],
+  );
+
+  useEffect(() => {
+    return () => {
+      clearLineSelectingHost();
+      setActiveCommentHighlight(null);
+    };
+  }, [clearLineSelectingHost, setActiveCommentHighlight, sourceKey]);
+
   const getDefinitionDiffTarget = useCallback(
     (candidate: DefinitionCandidate) => {
       for (const item of items) {
@@ -3512,7 +3633,7 @@ export function ReviewCodeView({
     ) {
       navigatedSelectionRef.current = null;
     }
-    setSelectedLines(selection);
+    selectedLinesRef.current = selection;
   }, []);
 
   const deferCommentLineHighlightClear = useCallback(() => {
@@ -3576,10 +3697,14 @@ export function ReviewCodeView({
     };
     const handlePointerEnd = (event: PointerEvent) => {
       activePointerIds.delete(event.pointerId);
+      if (activePointerIds.size === 0) {
+        clearLineSelectingHost();
+      }
       schedulePendingCommentBlurFlush();
     };
     const handleWindowBlur = () => {
       activePointerIds.clear();
+      clearLineSelectingHost();
       schedulePendingCommentBlurFlush();
     };
 
@@ -3601,7 +3726,7 @@ export function ReviewCodeView({
         pendingCommentBlurTimerRef.current = null;
       }
     };
-  }, [schedulePendingCommentBlurFlush]);
+  }, [clearLineSelectingHost, schedulePendingCommentBlurFlush]);
 
   const deferCommentBlurUntilPointerEnd = useCallback((commentId: string, callback: () => void) => {
     if (activePointerIdsRef.current.size > 0 || pendingCommentBlurTimerRef.current != null) {
@@ -3652,6 +3777,7 @@ export function ReviewCodeView({
         filePath: meta.file.path,
         sectionId: meta.section.id,
       });
+      setActiveCommentHighlight(null);
       clearCommentLineHighlight();
     },
     [
@@ -3661,6 +3787,7 @@ export function ReviewCodeView({
       onCreateComment,
       onToggleCollapsed,
       scrollFileItemToTop,
+      setActiveCommentHighlight,
     ],
   );
 
@@ -3691,6 +3818,13 @@ export function ReviewCodeView({
       const start = Math.min(range.start, range.end);
       const end = Math.max(range.start, range.end);
       cancelPendingEmptyCommentDeletes();
+      focusedCommentEditorIdRef.current = null;
+      setActiveCommentHighlight({
+        endLine: end,
+        itemId: context.item.id,
+        side: endSide,
+        startLine: start,
+      });
       onCreateComment({
         filePath: meta.file.path,
         lineNumber: end,
@@ -3706,6 +3840,7 @@ export function ReviewCodeView({
       isReadOnly,
       itemMetadata,
       onCreateComment,
+      setActiveCommentHighlight,
     ],
   );
 
@@ -3749,6 +3884,17 @@ export function ReviewCodeView({
     };
   }, [onLoadSectionContents, updateContextLoadState]);
 
+  const handleSearchStateChange = useCallback(
+    (state: SearchPanelState | undefined) => {
+      setHasSearchQuery(Boolean(state?.text && !state.canReplace));
+      if (!state) {
+        setPathMatch(undefined);
+      }
+      onSearchStateChange?.(state);
+    },
+    [onSearchStateChange],
+  );
+
   const codeViewOptions: CodeViewOptions<ReviewAnnotationMetadata, undefined> = useMemo(
     () =>
       ({
@@ -3768,11 +3914,20 @@ export function ReviewCodeView({
         lineHoverHighlight: 'both',
         loadDiffFiles,
         onGutterUtilityClick: (range, context) => {
+          clearLineSelectingHost();
           if (isReadOnly || context.item.edit) {
             return;
           }
           ignoreNextLineSelectionEndRef.current = context.item.type === 'diff';
           createCommentForRange(range, context);
+        },
+        onItemCollapsedChange: (_item, nextItem) => {
+          if (nextItem.collapsed === false) {
+            const meta = itemMetadata.get(nextItem.id);
+            if (meta?.isCollapsed) {
+              onToggleCollapsed(meta.file, true, meta.reviewIdentity.key);
+            }
+          }
         },
         onLineClick: (line, context) => {
           if (context.item.edit) {
@@ -3865,6 +4020,13 @@ export function ReviewCodeView({
           }
 
           cancelPendingEmptyCommentDeletes();
+          focusedCommentEditorIdRef.current = null;
+          setActiveCommentHighlight({
+            endLine: line.lineNumber,
+            itemId: context.item.id,
+            side,
+            startLine: line.lineNumber,
+          });
           onCreateComment({
             filePath: meta.file.path,
             lineNumber: line.lineNumber,
@@ -3872,10 +4034,18 @@ export function ReviewCodeView({
             side,
           });
         },
-        onLineSelectionEnd: (range, context) => {
+        onLineSelectionChange: (range, context) => {
           if (isReadOnly || context.item.edit) {
             return;
           }
+          updateLineSelectingHost(context.item.id, range);
+        },
+        onLineSelectionEnd: (range, context) => {
+          clearLineSelectingHost();
+          if (isReadOnly || context.item.edit) {
+            return;
+          }
+          setSelectedLineItemId(range ? context.item.id : null);
           if (ignoreNextLineSelectionEndRef.current) {
             ignoreNextLineSelectionEndRef.current = false;
             return;
@@ -3886,6 +4056,13 @@ export function ReviewCodeView({
           }
 
           createCommentForRange(range, context);
+        },
+        onLineSelectionStart: (range, context) => {
+          if (isReadOnly || context.item.edit) {
+            return;
+          }
+          setActiveCommentHighlight(null);
+          updateLineSelectingHost(context.item.id, range);
         },
         onPostRender: (node, _instance, phase, context) => {
           if (phase !== 'unmount') {
@@ -3919,7 +4096,7 @@ export function ReviewCodeView({
           node.classList.toggle('codiff-walkthrough-header-item', isWalkthroughHeaderItem);
           node.classList.toggle(
             'codiff-selected-item',
-            metadata?.isSelected === true || selectedHeaderItemIds.has(context.item.id),
+            isSelected(metadata) || selectedHeaderItemIds.has(context.item.id),
           );
           node.classList.toggle(
             'codiff-markdown-preview-item',
@@ -3940,6 +4117,16 @@ export function ReviewCodeView({
             'codiff-loading-summary-item',
             Boolean(metadata && loadingSectionIds.has(metadata.section.id)),
           );
+          if (phase === 'unmount') {
+            if (selectingItemElementRef.current === node) {
+              clearLineSelectingHost();
+            }
+          } else if (activeCommentHighlightRef.current?.itemId === context.item.id) {
+            applyActiveCommentLineHighlight(
+              [{ element: node, id: context.item.id }],
+              activeCommentHighlightRef.current,
+            );
+          }
           if (definitionModifierActiveRef.current) {
             window.requestAnimationFrame(() => {
               if (
@@ -3952,28 +4139,31 @@ export function ReviewCodeView({
             });
           }
         },
+        onSearchStateChange: handleSearchStateChange,
         overflow: wordWrap ? 'wrap' : 'scroll',
         parseDiffOptions: getDiffParseOptions(showWhitespace),
-        preferredHighlighter: workerHighlighterOptions.preferredHighlighter,
+        preferredHighlighter: highlighterOptions.preferredHighlighter,
+        searchOptions: codeViewSearchOptions,
         stickyHeaders: true,
-        theme: {
-          dark: 'Dunkel',
-          light: 'Licht',
-        },
+        theme: highlighterOptions.theme,
         themeType: theme,
         tokenizeMaxLength: 100_000,
         unsafeCSS: codeViewUnsafeCSS,
-        useTokenTransformer: workerHighlighterOptions.useTokenTransformer,
+        useTokenTransformer: highlighterOptions.useTokenTransformer,
       }) satisfies CodeViewOptions<ReviewAnnotationMetadata, undefined>,
     [
       bottomInset,
       cancelPendingEmptyCommentDeletes,
+      clearLineSelectingHost,
       createCommentForRange,
       diffStyle,
       expandUnchanged,
+      handleSearchStateChange,
+      highlighterOptions,
       isReadOnly,
       itemMetadata,
       itemMetrics,
+      isSelected,
       loadDiffFiles,
       loadingSectionIds,
       onCreateComment,
@@ -3981,11 +4171,14 @@ export function ReviewCodeView({
       onLoadSection,
       onLoadSectionContents,
       onReady,
+      onToggleCollapsed,
       selectedHeaderItemIds,
+      setActiveCommentHighlight,
       showWhitespace,
       source,
       sourceKey,
       theme,
+      updateLineSelectingHost,
       wordWrap,
     ],
   );
@@ -3995,6 +4188,31 @@ export function ReviewCodeView({
       focusedCommentEditorIdRef.current = comment.id;
       pendingCommentBlursRef.current.delete(comment.id);
       onCommentDraftChange?.({ body: comment.body, id: comment.id });
+      if (isLineReviewComment(comment)) {
+        let matchedItemId: string | null = null;
+        for (const [id, meta] of itemMetadata) {
+          if (meta.section.id === comment.sectionId && meta.file.path === comment.filePath) {
+            matchedItemId = id;
+            break;
+          }
+        }
+        if (matchedItemId) {
+          const startLine =
+            comment.startSide && comment.startSide !== comment.side
+              ? comment.lineNumber
+              : (comment.startLineNumber ?? comment.lineNumber);
+          setActiveCommentHighlight({
+            endLine: comment.lineNumber,
+            itemId: matchedItemId,
+            side: comment.side,
+            startLine,
+          });
+        } else {
+          setActiveCommentHighlight(null);
+        }
+      } else {
+        setActiveCommentHighlight(null);
+      }
       const timer = emptyCommentDeleteTimersRef.current.get(comment.id);
       if (timer == null) {
         return;
@@ -4004,7 +4222,7 @@ export function ReviewCodeView({
       deferredTimersRef.current.delete(timer);
       emptyCommentDeleteTimersRef.current.delete(comment.id);
     },
-    [onCommentDraftChange],
+    [itemMetadata, onCommentDraftChange, setActiveCommentHighlight],
   );
 
   const blurComment = useCallback(
@@ -4013,6 +4231,7 @@ export function ReviewCodeView({
         if (focusedCommentEditorIdRef.current === comment.id) {
           focusedCommentEditorIdRef.current = null;
           onCommentDraftChange?.(null);
+          setActiveCommentHighlight(null);
         }
         flushDraft();
         clearCommentLineHighlight();
@@ -4038,6 +4257,7 @@ export function ReviewCodeView({
       deferCommentBlurUntilPointerEnd,
       onCommentDraftChange,
       onDeleteComment,
+      setActiveCommentHighlight,
     ],
   );
 
@@ -4061,10 +4281,11 @@ export function ReviewCodeView({
 
   const deleteComment = useCallback(
     (commentId: string) => {
+      setActiveCommentHighlight(null);
       clearCommentLineHighlight();
       onDeleteComment(commentId);
     },
-    [clearCommentLineHighlight, onDeleteComment],
+    [clearCommentLineHighlight, onDeleteComment, setActiveCommentHighlight],
   );
 
   const setMarkdownEditorRef = useCallback(
@@ -4117,6 +4338,7 @@ export function ReviewCodeView({
       clearCommentLineHighlight();
       if (
         (markdownPreviewSections.get(section.id) ?? renderMarkdownAs === 'preview') &&
+        !window.codiff?.webPanel &&
         isEditableWorkingTreeSection(source.type, file, section)
       ) {
         if (refreshingMarkdownSectionsRef.current.has(section.id)) {
@@ -4185,12 +4407,22 @@ export function ReviewCodeView({
   }, [itemMetadata, items, sourceKey]);
 
   const workerPoolOptions = useMemo(() => getCodeViewWorkerPoolOptions(), []);
+  useEffect(() => {
+    if (disableWorkerPool || !configuredHighlighterOptions) {
+      return;
+    }
+    const pool = getOrCreateWorkerPoolSingleton({
+      highlighterOptions,
+      poolOptions: workerPoolOptions,
+    });
+    void pool.setRenderOptions({ theme: highlighterOptions.theme }).catch(reportError);
+  }, [configuredHighlighterOptions, disableWorkerPool, highlighterOptions, workerPoolOptions]);
 
   const requestScrollTargetIntoView = useCallback(
     (
       itemId: string,
       behavior: ReviewScrollBehavior = 'instant',
-      commentTarget?: {
+      lineTarget?: {
         lineNumber?: number;
         side?: 'additions' | 'deletions';
       },
@@ -4202,14 +4434,14 @@ export function ReviewCodeView({
       }
 
       handle.scrollTo(
-        commentTarget?.lineNumber != null && commentTarget.side
+        lineTarget?.lineNumber != null && lineTarget.side
           ? {
               align: 'center',
               behavior: getEffectiveScrollBehavior(behavior),
               id: itemId,
-              lineNumber: commentTarget.lineNumber,
+              lineNumber: lineTarget.lineNumber,
               offset: DEFAULT_PADDING,
-              side: commentTarget.side,
+              side: lineTarget.side,
               type: 'line',
             }
           : {
@@ -4231,6 +4463,11 @@ export function ReviewCodeView({
     }
 
     const behavior = scrollTarget.behavior ?? 'instant';
+    if (scrollTarget.anchor) {
+      codeViewRef.current?.scrollToAnchor(scrollTarget.anchor, behavior);
+      handledScrollRequestRef.current = scrollTarget.request;
+      return;
+    }
     const commentTarget = scrollTarget.commentId
       ? commentTargetById.get(scrollTarget.commentId)
       : undefined;
@@ -4245,7 +4482,17 @@ export function ReviewCodeView({
       return;
     }
     const meta = itemMetadata.get(itemId);
-    if (commentTarget?.lineNumber != null && meta?.isMarkdownPreview) {
+    let lineTarget: Parameters<typeof requestScrollTargetIntoView>[2] = commentTarget;
+    if (scrollTarget.lineNumber && meta) {
+      // Fall back to the file header if the line isn't part of this diff.
+      const lineNumber = scrollTarget.lineNumber;
+      const side = meta.file.status === 'deleted' ? 'deletions' : 'additions';
+      const fileDiff = fileDiffByItemId.get(itemId);
+      if (fileDiff && lineIsVisibleInFileDiff(fileDiff, side, lineNumber)) {
+        lineTarget = { lineNumber, side };
+      }
+    }
+    if (lineTarget?.lineNumber != null && meta?.isMarkdownPreview) {
       const frame = requestAnimationFrame(
         () => void toggleMarkdownPreview(meta.file, meta.section),
       );
@@ -4261,8 +4508,20 @@ export function ReviewCodeView({
         return;
       }
 
-      if (requestScrollTargetIntoView(itemId, behavior, commentTarget)) {
+      if (requestScrollTargetIntoView(itemId, behavior, lineTarget)) {
         handledScrollRequestRef.current = scrollTarget.request;
+        if (scrollTarget.path && navigatedSelectionRef.current && !lineTarget) {
+          clearCommentLineHighlight();
+        }
+        if (scrollTarget.lineNumber && lineTarget?.side) {
+          const { lineNumber } = scrollTarget;
+          const { side } = lineTarget;
+          const selection = {
+            id: itemId,
+            range: { end: lineNumber, endSide: side, side, start: lineNumber },
+          };
+          selectNavigatedLines(selection);
+        }
         return;
       }
 
@@ -4281,18 +4540,17 @@ export function ReviewCodeView({
       }
     };
   }, [
+    clearCommentLineHighlight,
     commentTargetById,
+    fileDiffByItemId,
     firstItemByBlockId,
     firstItemByPath,
     itemMetadata,
     requestScrollTargetIntoView,
     scrollTarget,
+    selectNavigatedLines,
     toggleMarkdownPreview,
   ]);
-
-  useEffect(() => {
-    selectedLinesRef.current = selectedLines;
-  }, [selectedLines]);
 
   useEffect(() => {
     if (!hunkNavigation || handledHunkNavRef.current === hunkNavigation.request) {
@@ -4314,7 +4572,9 @@ export function ReviewCodeView({
       lineNumber: number,
       side: 'additions' | 'deletions',
     ): CodeViewScrollTarget => ({
-      align: 'center',
+      // Keep the selected hunk below the sticky header so a short file also
+      // becomes the active file in the tree.
+      align: 'start',
       behavior: 'smooth-auto',
       id,
       lineNumber,
@@ -4495,9 +4755,7 @@ export function ReviewCodeView({
     }
 
     if (target.selection) {
-      const nextSelection = { id: target.itemId, range: target.selection };
-      navigatedSelectionRef.current = nextSelection;
-      setSelectedLines(nextSelection);
+      selectNavigatedLines({ id: target.itemId, range: target.selection });
     } else {
       clearCommentLineHighlight();
     }
@@ -4511,6 +4769,7 @@ export function ReviewCodeView({
     hunkNavigation,
     itemMetadata,
     items,
+    selectNavigatedLines,
   ]);
 
   // Enter on a navigated hunk starts a review comment on its selection and moves
@@ -4555,26 +4814,6 @@ export function ReviewCodeView({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [createCommentForRange, isReadOnly, items]);
-
-  const scheduleSearchHighlights = useCallback(() => {
-    const viewer = codeViewRef.current?.getInstance();
-    if (!viewer) {
-      return;
-    }
-
-    if (highlightFrameRef.current != null) {
-      window.cancelAnimationFrame(highlightFrameRef.current);
-    }
-
-    highlightFrameRef.current = window.requestAnimationFrame(() => {
-      highlightFrameRef.current = null;
-      applySearchHighlights(
-        viewer.getRenderedItems().filter(({ item }) => !item.edit),
-        searchQuery,
-        resolvedActiveSearchMatch,
-      );
-    });
-  }, [resolvedActiveSearchMatch, searchQuery]);
 
   const updateRenderedIdentifierNavigation = useCallback(
     (active: boolean, viewer?: CodeViewInstance) => {
@@ -4630,9 +4869,6 @@ export function ReviewCodeView({
       if (definitionHighlightFrameRef.current != null) {
         window.cancelAnimationFrame(definitionHighlightFrameRef.current);
       }
-      if (highlightFrameRef.current != null) {
-        window.cancelAnimationFrame(highlightFrameRef.current);
-      }
       if (stickyHeaderFrameRef.current != null) {
         window.cancelAnimationFrame(stickyHeaderFrameRef.current);
       }
@@ -4641,9 +4877,8 @@ export function ReviewCodeView({
   );
 
   useEffect(() => {
-    scheduleSearchHighlights();
     scheduleStickyHeaderStateUpdate();
-  }, [items, scheduleSearchHighlights, scheduleStickyHeaderStateUpdate]);
+  }, [items, scheduleStickyHeaderStateUpdate]);
 
   useEffect(() => {
     if (!onFindDefinitions) {
@@ -4700,76 +4935,79 @@ export function ReviewCodeView({
   }, []);
   useEffect(() => invalidateDefinitionLookup, [invalidateDefinitionLookup]);
 
+  const previousSearchSourceKeyRef = useRef(sourceKey);
   useEffect(() => {
-    if (!activeSearchMatch) {
-      lastScrolledSearchMatchRef.current = null;
+    if (previousSearchSourceKeyRef.current !== sourceKey) {
+      previousSearchSourceKeyRef.current = sourceKey;
+      queueMicrotask(() => {
+        codeViewRef.current?.closeSearch();
+      });
+    }
+  }, [sourceKey]);
+
+  useEffect(() => {
+    if (!searchRequest) {
+      handledSearchRequestRef.current = null;
+      return;
+    }
+    if (handledSearchRequestRef.current === searchRequest.request) {
       return;
     }
 
-    const handle = codeViewRef.current;
-    const viewer = handle?.getInstance();
-    if (!handle || !viewer || !resolvedActiveSearchMatch) {
+    if (!codeViewRef.current) {
       return;
-    }
-    const meta = itemMetadata.get(resolvedActiveSearchMatch.itemId);
-    if (resolvedActiveSearchMatch.lineNumber != null && meta?.isMarkdownPreview) {
-      const frame = requestAnimationFrame(
-        () => void toggleMarkdownPreview(meta.file, meta.section),
-      );
-      return () => cancelAnimationFrame(frame);
     }
 
-    // Walkthrough blocks re-resolve the match into a fresh object whenever the
-    // rendered items change, e.g. when opening a comment. Only scroll when the
-    // active match itself or its rendered item changes, so editing the diff
-    // while searching does not yank the view back to the match.
-    const lastScrolledSearchMatch = lastScrolledSearchMatchRef.current;
-    if (
-      lastScrolledSearchMatch?.match === activeSearchMatch &&
-      lastScrolledSearchMatch.itemId === resolvedActiveSearchMatch.itemId
-    ) {
-      scheduleSearchHighlights();
-      return;
-    }
-    lastScrolledSearchMatchRef.current = {
-      itemId: resolvedActiveSearchMatch.itemId,
-      match: activeSearchMatch,
+    let canceled = false;
+    queueMicrotask(() => {
+      if (canceled) {
+        return;
+      }
+      handledSearchRequestRef.current = searchRequest.request;
+      if (searchRequest.action === 'open') {
+        codeViewRef.current?.openSearch({ mode: 'find', scope: 'focused' });
+      } else {
+        codeViewRef.current?.closeSearch();
+      }
+    });
+    return () => {
+      canceled = true;
     };
+  }, [searchRequest]);
 
-    if (resolvedActiveSearchMatch.lineNumber == null) {
-      handle.scrollTo({
-        align: 'center',
-        behavior: 'smooth-auto',
-        id: resolvedActiveSearchMatch.itemId,
-        type: 'item',
-      });
-    } else {
-      handle.scrollTo({
-        align: 'center',
-        behavior: 'smooth-auto',
-        id: resolvedActiveSearchMatch.itemId,
-        lineNumber: resolvedActiveSearchMatch.lineNumber,
-        offset: DEFAULT_PADDING,
-        side: resolvedActiveSearchMatch.side,
-        type: 'line',
-      });
+  // CodeView picks and reveals the initial result synchronously on setState.
+  // Publish hidden sections before the first keystroke reaches it.
+  const prepareSearch = useCallback(() => {
+    if (hasSearchableSectionsOutsideView) {
+      flushSync(() => setHasSearchQuery(true));
     }
+  }, [hasSearchableSectionsOutsideView]);
 
-    scheduleSearchHighlights();
-  }, [
-    activeSearchMatch,
-    itemMetadata,
-    resolvedActiveSearchMatch,
-    scheduleSearchHighlights,
-    toggleMarkdownPreview,
-  ]);
+  const renderSearchPanel = useCallback(
+    (search: SearchSession, inputRef: (node: HTMLInputElement | null) => void) => (
+      <DiffSearchPanel
+        codeViewRef={codeViewRef}
+        firstItemByPath={firstItemByPath}
+        inputRef={inputRef}
+        itemMetadata={itemMetadata}
+        keymap={keymap}
+        onPathMatchChange={setPathMatch}
+        prepareSearch={prepareSearch}
+        search={search}
+      />
+    ),
+    [firstItemByPath, itemMetadata, keymap, prepareSearch],
+  );
 
   // Rendered as a non-virtualized element at the top of the CodeView scroll
   // content. Height changes (async markdown layout, editing) are re-measured
   // by the viewer automatically.
   const renderCodeViewHeader = useCallback(
     () => (
-      <div className="codiff-source-description-panel codiff-code-view-source-description">
+      <div
+        className="codiff-source-description-panel codiff-code-view-source-description"
+        data-compact={compactSourceDescription}
+      >
         <SourceDescriptionHeader
           actions={sourceDescriptionActions}
           canCollapse={sourceDescription.length > 0 || canEditSourceDescription}
@@ -4807,6 +5045,7 @@ export function ReviewCodeView({
     [
       canEditSourceDescription,
       canEditSourceTitle,
+      compactSourceDescription,
       keymap,
       onUpdateSourceDescription,
       onUpdateSourceTitle,
@@ -4847,6 +5086,7 @@ export function ReviewCodeView({
             allowViewedToggle={allowViewedToggle}
             canCreateFileComment={canCreateFileComments}
             contextLoadState={contextLoadStates.get(meta.section)}
+            copyPath={copyPath}
             editActions={
               isEditing ? (
                 <>
@@ -4862,8 +5102,8 @@ export function ReviewCodeView({
                           ? 'Restore the file to when editing started'
                           : 'Cancel editing'
                       }
+                      tone={editSession?.hasChanges ? 'danger' : undefined}
                       type="button"
-                      variant={editSession?.hasChanges ? 'destructive' : 'default'}
                     >
                       {editSession?.hasChanges ? 'Revert' : 'Cancel'}
                     </Button>
@@ -4916,6 +5156,7 @@ export function ReviewCodeView({
             }
             isEditing={isEditing}
             isSectionLoading={loadingSectionIds.has(meta.section.id)}
+            isSelected={isSelected(meta)}
             meta={meta}
             onCreateFileComment={() => createFileComment(meta, item.id)}
             onLoadSection={onLoadSection}
@@ -4932,7 +5173,9 @@ export function ReviewCodeView({
             onToggleCollapsed={onToggleCollapsed}
             onToggleMarkdownPreview={toggleMarkdownPreview}
             onToggleViewed={onToggleViewed}
+            pathMatch={pathMatch?.id === item.id ? pathMatch.path : undefined}
             readOnly={isReadOnly}
+            searching={showSearchSections}
           />
           {editError ? (
             <div className="codiff-code-edit-error" role="alert">
@@ -4947,11 +5190,13 @@ export function ReviewCodeView({
       canCreateFileComments,
       canEditCodeItem,
       contextLoadStates,
+      copyPath,
       createFileComment,
       codeEditing,
       editingMarkdownSections,
       finishingMarkdownSections,
       finishMarkdownEdit,
+      isSelected,
       itemMetadata,
       isReadOnly,
       loadingSectionIds,
@@ -4960,6 +5205,8 @@ export function ReviewCodeView({
       onOpenFile,
       onToggleCollapsed,
       onToggleViewed,
+      pathMatch,
+      showSearchSections,
       startCodeEdit,
       toggleMarkdownPreview,
     ],
@@ -5087,23 +5334,12 @@ export function ReviewCodeView({
     (_scrollTop: number, viewer: CodeViewInstance) => {
       onSelectPathFromScroll(viewer);
       if (onActiveBlockChange) {
-        const activationTop = viewer.getScrollTop() + DEFAULT_PADDING;
-        let activeBlockId: string | null = null;
-        for (const item of items) {
-          const top = viewer.getTopForItem(item.id);
-          if (top == null) {
-            continue;
-          }
-          if (top > activationTop) {
-            break;
-          }
-          activeBlockId = itemBlockId.get(item.id) ?? activeBlockId;
-        }
+        const active = activeScrollItem(viewer, items, (item) => item.id);
+        const activeBlockId = active && itemBlockId.get(active.id);
         if (activeBlockId) {
           onActiveBlockChange(activeBlockId);
         }
       }
-      scheduleSearchHighlights();
       scheduleStickyHeaderStateUpdate(viewer);
       if (definitionModifierActiveRef.current) {
         updateRenderedIdentifierNavigation(true, viewer);
@@ -5114,7 +5350,6 @@ export function ReviewCodeView({
       items,
       onActiveBlockChange,
       onSelectPathFromScroll,
-      scheduleSearchHighlights,
       scheduleStickyHeaderStateUpdate,
       updateRenderedIdentifierNavigation,
     ],
@@ -5136,7 +5371,7 @@ export function ReviewCodeView({
       renderAnnotation={renderAnnotation}
       renderCodeViewHeader={sourceDescriptionItemId ? renderCodeViewHeader : undefined}
       renderCustomHeader={renderCustomHeader}
-      selectedLines={isReadOnly ? null : selectedLines}
+      renderSearchPanel={renderSearchPanel}
       style={codeViewStyle}
     />
   );
@@ -5145,7 +5380,7 @@ export function ReviewCodeView({
     codeView
   ) : (
     <WorkerPoolContextProvider
-      highlighterOptions={workerHighlighterOptions}
+      highlighterOptions={highlighterOptions}
       poolOptions={workerPoolOptions}
     >
       <CodeView
@@ -5163,7 +5398,7 @@ export function ReviewCodeView({
         renderAnnotation={renderAnnotation}
         renderCodeViewHeader={sourceDescriptionItemId ? renderCodeViewHeader : undefined}
         renderCustomHeader={renderCustomHeader}
-        selectedLines={isReadOnly ? null : selectedLines}
+        renderSearchPanel={renderSearchPanel}
         style={codeViewStyle}
       />
     </WorkerPoolContextProvider>

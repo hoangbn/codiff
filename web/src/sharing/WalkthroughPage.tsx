@@ -1,9 +1,14 @@
-import {
-  type PullRequestExistingReviewComment,
-  type PullRequestGeneralCommentThread,
-  type PullRequestReviewComment,
-  type SharedWalkthroughSnapshot,
+import type {
+  PullRequestExistingReviewComment,
+  PullRequestGeneralCommentThread,
+  PullRequestReviewComment,
+  SharedWalkthroughSnapshot,
 } from '@nkzw/codiff-core';
+import {
+  CodiffSettingsBar,
+  PendingReviewDraftContext,
+  useOnlineCodiffPreferences,
+} from '@nkzw/codiff-core/react';
 import {
   resolveSubmittedShareReply,
   resolveSubmittedShareThread,
@@ -11,11 +16,19 @@ import {
   type SharedWalkthroughCommenting,
 } from '@nkzw/codiff-service/react';
 import type { Walkthrough } from '@nkzw/codiff-service/views';
-import { use } from 'react';
+import { useConfirmLeave, useRouter } from '@void/react';
+import { use, useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import { type ViewRef, useFateClient, useLiveView, useRequest, view } from 'react-fate';
+import {
+  type ViewRef,
+  useFateAction,
+  useFateClient,
+  useView,
+  useRefetch,
+  useRequest,
+  view,
+} from 'react-fate';
 import { auth } from 'void/client/react';
-import { CodiffSettingsBar, useOnlineCodiffPreferences } from '../ReviewSettings.tsx';
 import {
   ShareComments,
   ShareCommentMessageView,
@@ -24,6 +37,7 @@ import {
   type ShareCommentMessageValue,
   type ShareCommentThreadValue,
 } from './ShareComments.tsx';
+import { useShareRefresh } from './useShareRefresh.ts';
 import {
   errorMessage,
   sessionUsername,
@@ -39,6 +53,10 @@ const WalkthroughPageView = view<Walkthrough>()({
   commentThreads: ShareCommentThreadConnectionView,
   id: true,
   slug: true,
+});
+
+const requestFor = (slug: string) => ({
+  walkthroughBySlug: { args: { slug }, view: WalkthroughPageView },
 });
 
 const manifests = new Map<string, Promise<SharedWalkthroughSnapshot>>();
@@ -149,26 +167,44 @@ const commentTarget = (comment: PullRequestReviewComment) => {
 };
 
 const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthrough'> }) => {
+  const router = useRouter();
   const fate = useFateClient();
-  const walkthrough = useLiveView(WalkthroughPageView, walkthroughRef);
-  const snapshot = use(getManifest(walkthrough.slug));
+  const walkthrough = useView(WalkthroughPageView, walkthroughRef);
+  const refetch = useRefetch(requestFor(walkthrough.slug));
+  const refreshComments = useShareRefresh(walkthrough.id, refetch);
+  const [manifest] = useState(() => getManifest(walkthrough.slug));
+  const snapshot = use(manifest);
   usePageTitle(snapshot.walkthrough.title);
   const [preferences, setPreferences] = useOnlineCodiffPreferences(snapshot.preferences ?? {});
   const { data: session } = auth.useSession();
   const username = sessionUsername(session?.user);
-  const deleteShare = walkthrough.canDelete
-    ? async () => {
-        const response = await fate.mutations.walkthrough.delete({
-          input: { id: walkthrough.id },
-          view: WalkthroughPageView,
-        });
-        if (response.error) {
-          throw new Error(errorMessage(response.error));
-        }
-        manifests.delete(walkthrough.slug);
-        window.location.replace('/');
+  const [deleted, deleteShare, deletingShare] = useFateAction(async () => {
+    try {
+      const response = await fate.mutations.walkthrough.delete({
+        input: { id: walkthrough.id },
+        view: WalkthroughPageView,
+      });
+      if (response.error) {
+        throw response.error;
       }
-    : undefined;
+      manifests.delete(walkthrough.slug);
+      return true;
+    } catch (error) {
+      return { error: errorMessage(error) };
+    }
+  }, null);
+  const returnHome = useEffectEvent(() => {
+    void router
+      .visit('/', { confirmLeave: false, replace: true })
+      .catch((error) => window.alert(errorMessage(error)));
+  });
+  useEffect(() => {
+    if (deleted === true) {
+      returnHome();
+    } else if (deleted) {
+      window.alert(deleted.error);
+    }
+  }, [deleted]);
   const deleteComment = async (id: string) => {
     const response = await fate.mutations.shareComment.deleteMessage({
       delete: true,
@@ -178,6 +214,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
     if (response.error) {
       throw new Error(errorMessage(response.error));
     }
+    refreshComments();
   };
   const updateComment = async (messageId: string, body: string) => {
     const response = await fate.mutations.shareComment.updateMessage({
@@ -188,6 +225,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
     if (response.error) {
       throw new Error(errorMessage(response.error));
     }
+    refreshComments();
   };
   const commenting: SharedWalkthroughCommenting = {
     canComment: Boolean(session?.user.id),
@@ -213,6 +251,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       if (response.error) {
         throw new Error(errorMessage(response.error));
       }
+      refreshComments();
     },
     onResolveDiscussion: async (threadId, resolved) => {
       const response = await fate.mutations.shareComment.resolveThread({
@@ -228,6 +267,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       if (response.error) {
         throw new Error(errorMessage(response.error));
       }
+      refreshComments();
     },
     onSignIn: signInWithGitHub,
     onSubmitComment: async (comment) => {
@@ -252,6 +292,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
         if (response.error) {
           throw new Error(errorMessage(response.error));
         }
+        refreshComments();
         return resolveSubmittedShareReply({
           canResolveThread: walkthrough.canResolveComments,
           comment: { ...comment, threadId: comment.threadId },
@@ -265,11 +306,9 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
           input: {
             body: comment.body,
             shareId: walkthrough.id,
-            shareType: 'walkthrough',
             target,
           },
           optimistic: {
-            anchorJson: null,
             createdAt: now,
             filePath: comment.filePath,
             id: optimisticThreadId,
@@ -288,7 +327,6 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
                 updatedAt: now,
               },
             ],
-            planId: null,
             resolvedAt: null,
             sectionId: fileComment ? null : (target.sectionId ?? null),
             side: fileComment ? null : target.side,
@@ -303,6 +341,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
         if (response.error) {
           throw new Error(errorMessage(response.error));
         }
+        refreshComments();
         return resolveSubmittedShareThread({
           canResolveThread: walkthrough.canResolveComments,
           comment,
@@ -317,11 +356,9 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
         input: {
           body,
           shareId: walkthrough.id,
-          shareType: 'walkthrough',
           target: { kind: 'walkthrough-general' },
         },
         optimistic: {
-          anchorJson: null,
           createdAt: now,
           filePath: null,
           id: optimisticThreadId,
@@ -340,7 +377,6 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
               updatedAt: now,
             },
           ],
-          planId: null,
           resolvedAt: null,
           side: null,
           startLineNumber: null,
@@ -354,6 +390,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       if (response.error) {
         throw new Error(errorMessage(response.error));
       }
+      refreshComments();
     },
     onUpdateComment: updateComment,
     onUpdateGeneralComment: updateComment,
@@ -364,6 +401,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       {(threads) => (
         <SharedWalkthroughApp
           commenting={commenting}
+          deletingShare={deletingShare}
           gitIdentity={
             session?.user
               ? {
@@ -374,7 +412,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
                 }
               : null
           }
-          onDeleteShare={deleteShare}
+          onDeleteShare={walkthrough.canDelete ? deleteShare : undefined}
           providerLabel="GitHub"
           settingsBar={
             <CodiffSettingsBar preferences={preferences} setPreferences={setPreferences} />
@@ -402,12 +440,32 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
   );
 };
 
+function DraftGuard({ children }: { children: ReactNode }) {
+  const [drafts, setDrafts] = useState(0);
+  const register = useCallback(() => {
+    setDrafts((count) => count + 1);
+    return () => setDrafts((count) => count - 1);
+  }, []);
+  const { asking, leave, stay } = useConfirmLeave(drafts > 0);
+  useEffect(() => {
+    if (asking) {
+      if (window.confirm('Leave this walkthrough and discard unsent comments?')) {
+        leave();
+      } else {
+        stay();
+      }
+    }
+  }, [asking, leave, stay]);
+
+  return <PendingReviewDraftContext value={register}>{children}</PendingReviewDraftContext>;
+}
+
 const Screen = ({ slug }: { slug: string }) => {
-  const { walkthroughBySlug } = useRequest({
-    walkthroughBySlug: { args: { slug }, view: WalkthroughPageView },
-  });
+  const { walkthroughBySlug } = useRequest(requestFor(slug));
   return walkthroughBySlug ? (
-    <Viewer walkthrough={walkthroughBySlug} />
+    <DraftGuard key={slug}>
+      <Viewer walkthrough={walkthroughBySlug} />
+    </DraftGuard>
   ) : (
     <ViewerError
       detail={new Error('Unable to load walkthrough (404).')}
@@ -417,12 +475,18 @@ const Screen = ({ slug }: { slug: string }) => {
 };
 
 export default function WalkthroughPage({ slug }: { slug: string }) {
+  const client = useFateClient();
   return (
     <ErrorBoundary
-      fallbackRender={({ error }) => (
-        <ViewerError detail={error} title="Shared walkthrough unavailable" />
+      fallbackRender={({ error, resetErrorBoundary }) => (
+        <ViewerError
+          detail={error}
+          onRetry={() => resetErrorBoundary()}
+          title="Shared walkthrough unavailable"
+        />
       )}
       onError={() => manifests.delete(slug)}
+      onReset={() => client.clearFailedReads()}
       resetKeys={[slug]}
     >
       <Screen slug={slug} />

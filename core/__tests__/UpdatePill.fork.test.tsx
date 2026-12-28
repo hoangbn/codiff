@@ -3,7 +3,7 @@
 import { act } from 'react';
 import { expect, test } from 'vite-plus/test';
 import { UpdatePill } from '../app/components/Panels.tsx';
-import { type UpdateStatus } from '../app/components/Panels.tsx';
+import type { UpdateStatus } from '../app/components/Panels.tsx';
 import { renderReact } from './helpers/react.tsx';
 
 const noop = () => {};

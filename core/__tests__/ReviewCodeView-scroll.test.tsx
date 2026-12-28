@@ -22,11 +22,6 @@ import type {
   ReviewSource,
 } from '../types.ts';
 import { createChangedFile, createChangedFileWithPatch } from './helpers/fixtures.ts';
-import {
-  markdownEditorMock,
-  resetMarkdownEditorMock,
-  createLoadedMarkdownFile,
-} from './helpers/markdown-editor.tsx';
 import { renderReact, setInputValue, waitFor } from './helpers/react.tsx';
 import {
   codeViewMock,
@@ -35,17 +30,110 @@ import {
   type ReviewDiffBlock,
 } from './helpers/review-code-view.tsx';
 
-vi.mock('../app/components/MarkdownDocumentEditor.tsx', async () =>
-  (await import('./helpers/markdown-editor.tsx')).createMarkdownDocumentEditorMock(),
-);
+const markdownEditorMock = vi.hoisted(() => ({
+  flush: vi.fn<() => Promise<boolean>>(async () => true),
+  heightByAriaLabel: new Map<string, number>(),
+  heightReportLimit: Number.POSITIVE_INFINITY,
+  heightReports: 0,
+  loadingPaths: new Set<string>(),
+}));
 
-vi.mock('@nkzw/mdx-editor', async () =>
-  (await import('./helpers/markdown-editor.tsx')).createMdxEditorMock(),
-);
+vi.mock('../app/components/MarkdownDocumentEditor.tsx', async () => {
+  const React = await import('react');
+
+  return {
+    RepositoryMarkdownEditor: React.forwardRef(function MockRepositoryMarkdownEditor(
+      { onHeightChange, path }: { onHeightChange?: (height: number) => void; path: string },
+      ref: React.ForwardedRef<{ flush: () => Promise<boolean> }>,
+    ) {
+      React.useImperativeHandle(ref, () => ({
+        flush: markdownEditorMock.flush,
+      }));
+      const [loading, setLoading] = React.useState(() => markdownEditorMock.loadingPaths.has(path));
+      React.useEffect(() => {
+        const finishLoading = () => setLoading(markdownEditorMock.loadingPaths.has(path));
+        window.addEventListener('markdown-loaded', finishLoading);
+        return () => window.removeEventListener('markdown-loaded', finishLoading);
+      }, [path]);
+      React.useEffect(() => {
+        if (!loading) {
+          onHeightChange?.(markdownEditorMock.heightByAriaLabel.get(`Edit ${path}`) ?? 100);
+        }
+      }, [loading, onHeightChange, path]);
+      if (loading) {
+        return <div className="codiff-markdown-editor-message">Loading…</div>;
+      }
+      return <div aria-label={`Edit ${path}`}>Markdown editor</div>;
+    }),
+  };
+});
+
+vi.mock('../app/components/MarkdownEditor.tsx', async () => {
+  const React = await import('react');
+  type MockEditorProps = {
+    ariaLabel?: string;
+    className?: string;
+    contentClassName?: string;
+    onBlur?: () => void;
+    onChange?: (value: string) => void;
+    onFocus?: () => void;
+    onHeightChange?: (height: number) => void;
+    onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
+    placeholder?: string;
+    readOnly?: boolean;
+    value?: string;
+  };
+
+  return {
+    MarkdownEditor: React.forwardRef<
+      {
+        focus: () => void;
+      },
+      MockEditorProps
+    >((props, ref) => {
+      const inputRef = React.useRef<HTMLTextAreaElement>(null);
+      const { onHeightChange } = props;
+      React.useImperativeHandle(ref, () => ({
+        focus: () => inputRef.current?.focus(),
+      }));
+      React.useEffect(() => {
+        if (
+          onHeightChange &&
+          markdownEditorMock.heightReports < markdownEditorMock.heightReportLimit
+        ) {
+          markdownEditorMock.heightReports += 1;
+          onHeightChange(markdownEditorMock.heightByAriaLabel.get(props.ariaLabel ?? '') ?? 100);
+        }
+      }, [onHeightChange, props.ariaLabel]);
+      return (
+        <textarea
+          aria-label={props.ariaLabel}
+          className={props.contentClassName ?? props.className}
+          onBlur={props.onBlur}
+          onChange={(event) => props.onChange?.(event.currentTarget.value)}
+          onDoubleClick={() => onHeightChange?.(200)}
+          onFocus={props.onFocus}
+          onKeyDown={(event) =>
+            props.onKeyDown?.(event as unknown as React.KeyboardEvent<HTMLDivElement>)
+          }
+          placeholder={props.placeholder}
+          readOnly={props.readOnly}
+          ref={inputRef}
+          value={props.value}
+        />
+      );
+    }),
+  };
+});
 
 beforeEach(() => {
   resetCodeViewMock();
-  resetMarkdownEditorMock();
+  markdownEditorMock.flush.mockClear();
+  markdownEditorMock.flush.mockResolvedValue(true);
+  markdownEditorMock.heightByAriaLabel.clear();
+  markdownEditorMock.heightReportLimit = Number.POSITIVE_INFINITY;
+  markdownEditorMock.heightReports = 0;
+  markdownEditorMock.loadingPaths.clear();
 });
 
 const getCodeViewItemVersion = (id: string) =>
@@ -60,6 +148,29 @@ const getWalkthroughHeaderNode = (blockId: string) => {
   return codeViewMock.postRenderNodes[index];
 };
 
+const createLoadedMarkdownFile = (contents: string, fingerprint: string) => {
+  const file = createChangedFileWithPatch(
+    'notes.md',
+    `diff --git a/notes.md b/notes.md\n@@ -1 +1 @@\n-# Original\n+${contents}`,
+  );
+  return {
+    ...file,
+    fingerprint,
+    sections: file.sections.map((section) => ({
+      ...section,
+      loadState: 'ready' as const,
+      newFile: {
+        contents,
+        name: file.path,
+      },
+      oldFile: {
+        contents: '# Original\n',
+        name: file.path,
+      },
+    })),
+  };
+};
+
 const createAddedMarkdownFile = (contents: string, fingerprint: string) => {
   const file = createLoadedMarkdownFile(contents, fingerprint);
   return {
@@ -67,6 +178,14 @@ const createAddedMarkdownFile = (contents: string, fingerprint: string) => {
     sections: file.sections.map((section) => ({ ...section, oldFile: undefined })),
     status: 'added' as const,
   };
+};
+
+const editMarkdown = async (container: HTMLElement) => {
+  const button = container.querySelector<HTMLButtonElement>(
+    '.codiff-file-header button[aria-label="Edit notes.md"]',
+  );
+  expect(button).not.toBeNull();
+  await act(async () => button?.click());
 };
 
 const createCombinedFile = (contents: string, fingerprint: string) => {
@@ -77,17 +196,17 @@ const createCombinedFile = (contents: string, fingerprint: string) => {
     sections: [
       {
         ...section,
-        id: 'plan.md:commit',
+        id: 'notes.md:commit',
         kind: 'commit' as const,
         newFile: {
           contents: '# Committed\n',
           name: file.path,
         },
-        patch: 'diff --git a/plan.md b/plan.md\n@@ -1 +1 @@\n-# Original\n+# Committed\n',
+        patch: 'diff --git a/notes.md b/notes.md\n@@ -1 +1 @@\n-# Original\n+# Committed\n',
       },
       {
         ...section,
-        id: 'plan.md:unstaged',
+        id: 'notes.md:unstaged',
         kind: 'unstaged' as const,
         oldFile: {
           contents: '# Committed\n',
@@ -96,14 +215,6 @@ const createCombinedFile = (contents: string, fingerprint: string) => {
       },
     ],
   } satisfies ChangedFile;
-};
-
-const editMarkdown = async (container: HTMLElement) => {
-  const button = container.querySelector<HTMLButtonElement>(
-    '.codiff-file-header button[aria-label="Edit plan.md"]',
-  );
-  expect(button).not.toBeNull();
-  await act(async () => button?.click());
 };
 
 test('generated files are collapsed by default and can be explicitly expanded per review', async () => {
@@ -167,12 +278,12 @@ test.each(['added', 'untracked'] as const)(
     };
     await using view = await renderReact(<ReviewCodeViewHarness files={[file]} />);
     await waitFor(() => {
-      expect(view.container.querySelector('[aria-label="Preview plan.md"]')).not.toBeNull();
+      expect(view.container.querySelector('[aria-label="Preview notes.md"]')).not.toBeNull();
     });
     expect(view.container.querySelector('.codiff-markdown-diff')).toBeNull();
-    expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
+    expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
     expect(
-      view.container.querySelector('.codiff-file-header button[aria-label="Edit plan.md"]'),
+      view.container.querySelector('.codiff-file-header button[aria-label="Edit notes.md"]'),
     ).not.toBeNull();
   },
 );
@@ -182,7 +293,7 @@ test('modified Markdown opens as a rendered diff and source anchors navigate to 
   await using view = await renderReact(<ReviewCodeViewHarness files={[file]} />);
   expect(view.container.querySelector('del')?.textContent).toBe('Original');
   expect(view.container.querySelector('ins')?.textContent).toBe('Updated');
-  expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
+  expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
   await act(async () =>
     view.container.querySelector<HTMLButtonElement>('.codiff-markdown-source-anchor')?.click(),
   );
@@ -190,7 +301,7 @@ test('modified Markdown opens as a rendered diff and source anchors navigate to 
     expect(view.container.querySelector('.codiff-markdown-diff')).toBeNull();
     expect(codeViewMock.scrollTo).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: 'diff:plan.md:unstaged',
+        id: 'diff:notes.md:unstaged',
         lineNumber: 1,
         side: 'deletions',
         type: 'line',
@@ -370,28 +481,6 @@ test('Markdown line comments remain visible and deep links open their source lin
   });
 });
 
-test('Markdown search opens source to reveal the matching line', async () => {
-  const file = createLoadedMarkdownFile('# Changed\n', 'markdown-search');
-  await using view = await renderReact(
-    <ReviewCodeViewHarness
-      activeSearchMatch={{
-        filePath: file.path,
-        itemId: `diff:${file.sections[0].id}`,
-        lineNumber: 1,
-        side: 'deletions',
-      }}
-      files={[file]}
-      searchQuery="Original"
-    />,
-  );
-  await waitFor(() => {
-    expect(view.container.querySelector('.codiff-markdown-diff')).toBeNull();
-    expect(codeViewMock.scrollTo).toHaveBeenCalledWith(
-      expect.objectContaining({ lineNumber: 1, side: 'deletions', type: 'line' }),
-    );
-  });
-});
-
 test('hunk navigation visits rendered Markdown changes', async () => {
   const file = createLoadedMarkdownFile('# Changed\n', 'markdown-hunks');
   const getRect = HTMLElement.prototype.getBoundingClientRect;
@@ -419,7 +508,7 @@ test('later edits to a newly added Markdown file are still shown as diffs', asyn
     <ReviewCodeViewHarness files={[{ ...file, sections: [firstSection, file.sections[1]!] }]} />,
   );
   expect(view.container.querySelectorAll('.codiff-markdown-diff')).toHaveLength(1);
-  expect(view.container.querySelector('[aria-label="Preview plan.md"]')).not.toBeNull();
+  expect(view.container.querySelector('[aria-label="Preview notes.md"]')).not.toBeNull();
 });
 
 test('finishing explicit Markdown editing flushes and returns to rendered changes', async () => {
@@ -430,12 +519,12 @@ test('finishing explicit Markdown editing flushes and returns to rendered change
   );
   expect(view.container.querySelector('.codiff-markdown-review-actions')).toBeNull();
   expect(
-    view.container.querySelector('.codiff-file-header button[aria-label="Edit plan.md"]')
+    view.container.querySelector('.codiff-file-header button[aria-label="Edit notes.md"]')
       ?.textContent,
   ).toBe('Edit');
   await editMarkdown(view.container);
   const done = view.container.querySelector<HTMLButtonElement>(
-    '.codiff-file-header button[aria-label="Done editing plan.md"]',
+    '.codiff-file-header button[aria-label="Done editing notes.md"]',
   );
   expect(done?.textContent).toBe('Done');
   expect(view.container.querySelector('.codiff-markdown-preview button')).toBeNull();
@@ -443,7 +532,7 @@ test('finishing explicit Markdown editing flushes and returns to rendered change
   expect(markdownEditorMock.flush).toHaveBeenCalledOnce();
   expect(onRefreshMarkdown).toHaveBeenCalledWith(file, file.sections[0]);
   expect(view.container.querySelector('.codiff-markdown-diff')).not.toBeNull();
-  expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
+  expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
 });
 
 test('a failed Markdown flush keeps the editor open and skips refreshing', async () => {
@@ -455,10 +544,10 @@ test('a failed Markdown flush keeps the editor open and skips refreshing', async
   );
   await editMarkdown(view.container);
   const done = view.container.querySelector<HTMLButtonElement>(
-    '.codiff-file-header button[aria-label="Done editing plan.md"]',
+    '.codiff-file-header button[aria-label="Done editing notes.md"]',
   );
   await act(async () => done?.click());
-  expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).not.toBeNull();
+  expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).not.toBeNull();
   expect(onRefreshMarkdown).not.toHaveBeenCalled();
 });
 
@@ -466,17 +555,17 @@ test('changing renderMarkdownAs keeps Markdown that is being edited open', async
   const file = createLoadedMarkdownFile('# Changed\n', 'markdown-edit-render-as');
   await using view = await renderReact(<ReviewCodeViewHarness files={[file]} />);
   await editMarkdown(view.container);
-  expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).not.toBeNull();
+  expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).not.toBeNull();
 
   await view.rerender(<ReviewCodeViewHarness files={[file]} renderMarkdownAs="source" />);
-  expect(view.container.querySelector('[aria-label="Edit plan.md"]:not(button)')).not.toBeNull();
+  expect(view.container.querySelector('[aria-label="Edit notes.md"]:not(button)')).not.toBeNull();
 });
 
 test('switching edited Markdown back to a diff flushes and refreshes it first', async () => {
   const order: Array<string> = [];
-  const initialFile = createLoadedMarkdownFile('# Edited\n', 'plan.md:initial');
+  const initialFile = createLoadedMarkdownFile('# Edited\n', 'notes.md:initial');
   const refreshedFile = {
-    ...createLoadedMarkdownFile('# Saved\n', 'plan.md:refreshed'),
+    ...createLoadedMarkdownFile('# Saved\n', 'notes.md:refreshed'),
   };
 
   markdownEditorMock.flush.mockImplementation(async () => {
@@ -515,30 +604,94 @@ test('switching edited Markdown back to a diff flushes and refreshes it first', 
     root.render(<Harness />);
   });
   await editMarkdown(container);
-  expect(container.querySelector('[aria-label="Edit plan.md"]:not(button)')).not.toBeNull();
+  expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).not.toBeNull();
   const diffButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
     ({ textContent }) => textContent === 'View as Diff',
   );
   expect(diffButton).not.toBeUndefined();
-  expect(diffButton?.classList.contains('codiff-button')).toBe(true);
+  expect(diffButton?.classList.contains('nkzw-button')).toBe(true);
   await act(async () => {
     diffButton?.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   await waitFor(() => {
-    expect(container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
+    expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
+  });
+  expect(order).toEqual(['flush', 'refresh']);
+  expect(JSON.stringify(codeViewMock.lastItems)).toContain('# Saved');
+});
+
+test('combined branch Markdown edits only the final working-tree section', async () => {
+  const order: Array<string> = [];
+  const initialFile = createCombinedFile('# Edited\n', 'notes.md:combined-initial');
+  const refreshedFile = createCombinedFile('# Saved\n', 'notes.md:combined-refreshed');
+  const combinedSource = {
+    baseRef: 'base123',
+    headRef: 'head123',
+    ref: 'main',
+    type: 'branch-working-tree',
+  } satisfies ReviewSource;
+
+  markdownEditorMock.flush.mockImplementation(async () => {
+    order.push('flush');
+    return true;
+  });
+
+  function Harness() {
+    const [file, setFile] = useState(initialFile);
+    return (
+      <ReviewCodeViewHarness
+        files={[file]}
+        onRefreshMarkdown={async () => {
+          order.push('refresh');
+          setFile(refreshedFile);
+          return true;
+        }}
+        source={combinedSource}
+      />
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.append(container);
+  let root: Root | null = null;
+
+  await using _resource = {
+    async [Symbol.asyncDispose]() {
+      if (root) {
+        await act(async () => root?.unmount());
+      }
+      container.remove();
+    },
+  };
+  await act(async () => {
+    root = createRoot(container);
+    root.render(<Harness />);
+  });
+  await editMarkdown(container);
+  expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).not.toBeNull();
+  const diffButton = [...container.querySelectorAll<HTMLButtonElement>('button')]
+    .filter(({ textContent }) => textContent === 'View as Diff')
+    .at(-1);
+  expect(diffButton).not.toBeUndefined();
+  await act(async () => {
+    diffButton?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await waitFor(() => {
+    expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
   });
   expect(order).toEqual(['flush', 'refresh']);
   expect(JSON.stringify(codeViewMock.lastItems)).toContain('# Saved');
 });
 
 test('combined branch-only Markdown sections remain read-only', async () => {
-  const loadedFile = createLoadedMarkdownFile('# Committed\n', 'plan.md:commit-only');
+  const loadedFile = createLoadedMarkdownFile('# Committed\n', 'notes.md:commit-only');
   const file = {
     ...loadedFile,
     sections: loadedFile.sections.map((section) => ({
       ...section,
-      id: 'plan.md:commit',
+      id: 'notes.md:commit',
       kind: 'commit' as const,
     })),
   } satisfies ChangedFile;
@@ -568,13 +721,13 @@ test('combined branch-only Markdown sections remain read-only', async () => {
       />,
     );
   });
-  expect(container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
-  expect(container.querySelector('[aria-label="Changes to plan.md"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
+  expect(container.querySelector('[aria-label="Changes to notes.md"]')).not.toBeNull();
   expect(container.querySelector('.codiff-markdown-review-actions')).toBeNull();
   expect(
-    container.querySelector('.codiff-file-header button[aria-label="Edit plan.md"]'),
+    container.querySelector('.codiff-file-header button[aria-label="Edit notes.md"]'),
   ).toBeNull();
-  expect(container.querySelector('[aria-label="Edit plan.md"]:not(button)')).toBeNull();
+  expect(container.querySelector('[aria-label="Edit notes.md"]:not(button)')).toBeNull();
 });
 
 test('read-only Markdown previews render additions and deletions', async () => {
@@ -630,9 +783,17 @@ test('read-only Markdown previews render additions and deletions', async () => {
   expect(container.querySelector('.codiff-markdown-review-actions')).toBeNull();
 });
 
-test('scroll selection updates do not publish new item versions', async () => {
+test('scroll selection updates reuse the diff items and annotations', async () => {
   const firstFile = createChangedFile('src/first.ts');
   const secondFile = createChangedFile('README.md');
+  const props = {
+    collapsed: new Set<string>(),
+    comments: [],
+    files: [firstFile, secondFile],
+    itemVersionByKey: {},
+    viewed: {},
+    walkthroughNotes: new Map(),
+  };
   const container = document.createElement('div');
   document.body.append(container);
   let root: Root | null = null;
@@ -647,19 +808,15 @@ test('scroll selection updates do not publish new item versions', async () => {
   };
   await act(async () => {
     root = createRoot(container);
-    root.render(
-      <ReviewCodeViewHarness files={[firstFile, secondFile]} selectedPath={firstFile.path} />,
-    );
+    root.render(<ReviewCodeViewHarness {...props} selectedPath={firstFile.path} />);
   });
-  const firstVersions = codeViewMock.lastItems.map((item) => item.version);
+  const firstItems = codeViewMock.lastItems;
   expect(codeViewMock.postRenderNodes[0]?.classList.contains('codiff-selected-item')).toBe(true);
   expect(codeViewMock.postRenderNodes[1]?.classList.contains('codiff-selected-item')).toBe(false);
   await act(async () => {
-    root?.render(
-      <ReviewCodeViewHarness files={[firstFile, secondFile]} selectedPath={secondFile.path} />,
-    );
+    root?.render(<ReviewCodeViewHarness {...props} selectedPath={secondFile.path} />);
   });
-  expect(codeViewMock.lastItems.map((item) => item.version)).toEqual(firstVersions);
+  expect(codeViewMock.lastItems).toBe(firstItems);
   expect(codeViewMock.postRenderNodes[0]?.classList.contains('codiff-selected-item')).toBe(false);
   expect(codeViewMock.postRenderNodes[1]?.classList.contains('codiff-selected-item')).toBe(true);
 });
@@ -866,119 +1023,37 @@ test('focused walkthrough blocks keep cross-side comments when their rendered an
   expect(textarea?.value).toBe(rangedComment.body);
 });
 
-test('focused walkthrough blocks resolve active search matches to rendered item ids', async () => {
-  const file = createChangedFileWithPatch(
-    'src/search.ts',
-    'diff --git a/src/search.ts b/src/search.ts\n@@ -1 +1 @@\n-old\n+needle\n',
+test('search requests drive CodeView search and sync collapsed reveals back to React state', async () => {
+  const file = createChangedFile('src/search.ts');
+  const onToggleCollapsed = vi.fn();
+  await using view = await renderReact(
+    <ReviewCodeViewHarness
+      collapsed={new Set([file.path])}
+      files={[file]}
+      onToggleCollapsed={onToggleCollapsed}
+      searchRequest={{ action: 'open', request: 1 }}
+    />,
   );
 
-  const container = document.createElement('div');
-  document.body.append(container);
-  let root: Root | null = null;
+  expect(codeViewMock.openSearch).toHaveBeenCalledWith({ mode: 'find', scope: 'focused' });
 
-  await using _resource = {
-    async [Symbol.asyncDispose]() {
-      if (root) {
-        await act(async () => root?.unmount());
-      }
-      container.remove();
-    },
-  };
-  await act(async () => {
-    root = createRoot(container);
-    root.render(
-      <ReviewCodeViewHarness
-        activeSearchMatch={{
-          filePath: file.path,
-          itemId: `diff:${file.sections[0].id}`,
-          lineNumber: 1,
-          side: 'additions',
-        }}
-        blocks={[{ file, id: 'walkthrough:s1:0', itemIdPrefix: 'walkthrough:s1:0' }]}
-        files={[file]}
-      />,
-    );
-  });
-  await waitFor(() => {
-    expect(codeViewMock.scrollTo).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: `walkthrough:s1:0:diff:${file.sections[0].id}`,
-        lineNumber: 1,
-        side: 'additions',
-        type: 'line',
-      }),
-    );
-  });
-});
+  const item = codeViewMock.lastItems[0]!;
+  const onItemCollapsedChange = codeViewMock.lastOptions?.onItemCollapsedChange as
+    | ((previous: typeof item, next: typeof item) => void)
+    | undefined;
+  expect(onItemCollapsedChange).toBeTypeOf('function');
+  onItemCollapsedChange?.(item, { ...item, collapsed: false });
+  expect(onToggleCollapsed).toHaveBeenCalledWith(file, true, file.path);
 
-test('focused walkthrough blocks keep the scroll position when a comment opens during search', async () => {
-  const file = createChangedFileWithPatch(
-    'src/search.ts',
-    'diff --git a/src/search.ts b/src/search.ts\n@@ -1,2 +1,2 @@\n-old\n-other\n+needle\n+other2\n',
+  await view.rerender(
+    <ReviewCodeViewHarness
+      collapsed={new Set()}
+      files={[file]}
+      onToggleCollapsed={onToggleCollapsed}
+      searchRequest={{ action: 'close', request: 2 }}
+    />,
   );
-  const activeSearchMatch = {
-    filePath: file.path,
-    itemId: `diff:${file.sections[0].id}`,
-    lineNumber: 1,
-    side: 'additions',
-  } as const;
-  const blocks: ReadonlyArray<ReviewDiffBlock> = [
-    { file, id: 'walkthrough:s1:0', itemIdPrefix: 'walkthrough:s1:0' },
-  ];
-  const comment = {
-    body: '',
-    filePath: file.path,
-    id: 'comment-1',
-    lineNumber: 2,
-    sectionId: file.sections[0].id,
-    side: 'additions',
-  } satisfies ReviewComment;
-
-  const container = document.createElement('div');
-  document.body.append(container);
-  let root: Root | null = null;
-
-  await using _resource = {
-    async [Symbol.asyncDispose]() {
-      if (root) {
-        await act(async () => root?.unmount());
-      }
-      container.remove();
-    },
-  };
-  await act(async () => {
-    root = createRoot(container);
-    root.render(
-      <ReviewCodeViewHarness
-        activeSearchMatch={activeSearchMatch}
-        blocks={blocks}
-        comments={[]}
-        files={[file]}
-      />,
-    );
-  });
-  await waitFor(() => {
-    expect(codeViewMock.scrollTo).toHaveBeenCalledWith(
-      expect.objectContaining({ lineNumber: 1, type: 'line' }),
-    );
-  });
-  codeViewMock.scrollTo.mockClear();
-
-  await act(async () => {
-    root?.render(
-      <ReviewCodeViewHarness
-        activeSearchMatch={activeSearchMatch}
-        blocks={blocks}
-        comments={[comment]}
-        files={[file]}
-      />,
-    );
-  });
-
-  expect(container.querySelector('textarea')).not.toBeNull();
-  expect(codeViewMock.scrollTo).not.toHaveBeenCalledWith(
-    expect.objectContaining({ lineNumber: 1, type: 'line' }),
-  );
+  expect(codeViewMock.closeSearch).toHaveBeenCalledOnce();
 });
 
 test('review comment drafts resync clean external updates and reset on comment switch', async () => {
@@ -1038,6 +1113,31 @@ test('review comment drafts resync clean external updates and reset on comment s
     });
   });
   expect(textarea().value).toBe('Second comment body');
+});
+
+test('a collapsed bot comment keeps the human reply in its thread visible', async () => {
+  const file = createChangedFile('src/review.ts');
+  const note = {
+    filePath: file.path,
+    isReadOnly: true,
+    lineNumber: 1,
+    sectionId: file.sections[0].id,
+    side: 'additions',
+    threadId: 'conversation',
+  } as const;
+  const comments = [
+    { ...note, author: { isBot: true, login: 'ci' }, body: 'Automated message', id: 'github:1' },
+    { ...note, author: { login: 'robotics-dev' }, body: 'Human reply', id: 'github:2' },
+  ];
+  await using view = await renderReact(
+    <ReviewCodeViewHarness comments={comments} files={[file]} supportsReviewCommentActions />,
+  );
+  await waitFor(() => expect(view.container.textContent).toContain('Human reply'));
+  expect(view.container.textContent).not.toContain('Automated message');
+  const toggle = view.container.querySelector<HTMLButtonElement>('.bot-comments-toggle')!;
+  expect(toggle.textContent).toBe('1 bot comment');
+  await act(async () => toggle.click());
+  await waitFor(() => expect(view.container.textContent).toContain('Automated message'));
 });
 
 test('read-only review comments render safe details blocks', async () => {
@@ -1142,6 +1242,11 @@ test('resolved review threads collapse inline, expand when focused, and can be r
   );
   await act(async () => reopen?.click());
   expect(onResolveThread).toHaveBeenCalledWith('discussion-1', false);
+  const pending = view.container.querySelector<HTMLButtonElement>(
+    '.review-comment-thread-footer button',
+  );
+  expect(pending?.textContent).toBe('Reopen');
+  expect(pending?.disabled).toBe(true);
   expect(view.container.querySelector('.resolved-thread-toggle')).toBeNull();
   expect(view.container.textContent).toContain('Please keep this explicit.');
   expect(
@@ -1194,6 +1299,9 @@ test('resolving an open review thread collapses it in place', async () => {
   await act(async () => resolve?.click());
 
   expect(onResolveThread).toHaveBeenCalledWith('discussion-1', true);
+  const disclosure = view.container.querySelector<HTMLButtonElement>('.resolved-thread-toggle');
+  expect(disclosure?.disabled).toBe(true);
+  expect(disclosure?.textContent).toMatch(/^Resolved conversation/);
   expect(
     view.container
       .querySelector<HTMLButtonElement>('.resolved-thread-toggle')
@@ -1202,6 +1310,7 @@ test('resolving an open review thread collapses it in place', async () => {
   expect(view.container.textContent).not.toContain('Please keep this explicit.');
 
   await act(async () => finishResolve?.());
+  expect(disclosure?.disabled).toBe(false);
 });
 
 test('comment scroll targets navigate directly to their diff annotation', async () => {
@@ -1311,16 +1420,14 @@ test('walkthrough hunk viewed state is keyed independently from file path', asyn
     root = createRoot(container);
     root.render(<Harness />);
   });
-  const viewedButtons = () => [
-    ...container.querySelectorAll<HTMLButtonElement>('.codiff-viewed-button'),
-  ];
+  const viewedButtons = () => [...container.querySelectorAll<HTMLInputElement>('.codiff-viewed')];
   expect(viewedButtons()).toHaveLength(2);
   await act(async () => {
     viewedButtons()[0].click();
   });
   await waitFor(() => {
-    expect(viewedButtons()[0].getAttribute('aria-pressed')).toBe('true');
-    expect(viewedButtons()[1].getAttribute('aria-pressed')).toBe('false');
+    expect(viewedButtons()[0].checked).toBe(true);
+    expect(viewedButtons()[1].checked).toBe(false);
   });
 });
 
@@ -1350,14 +1457,44 @@ test('read-only walkthroughs can opt into the viewed control', async () => {
       />,
     );
   });
-  const viewedButton = container.querySelector<HTMLButtonElement>('.codiff-viewed-button');
+  const viewedButton = container.querySelector<HTMLInputElement>('.codiff-viewed');
   expect(viewedButton).not.toBeNull();
-  expect(container.querySelector('.codiff-button')).toBeNull();
+  expect(container.querySelector('.codiff-file-details .nkzw-button')).toBeNull();
   await act(async () => {
     viewedButton?.click();
   });
   expect(onToggleViewed).toHaveBeenCalledOnce();
 });
+
+test.each([
+  [1, { align: 'center', lineNumber: 1, side: 'additions', type: 'line' }],
+  [400, { type: 'item' }],
+] as const)(
+  'a finding on line %i scrolls to the diff line or falls back to the file',
+  async (lineNumber, target) => {
+    const path = 'src/second.ts';
+    await using _view = await renderReact(
+      <ReviewCodeViewHarness
+        files={[createChangedFile('src/first.ts'), createChangedFile(path)]}
+        scrollTarget={{ lineNumber, path, request: 1 }}
+        selectedPath={path}
+      />,
+    );
+    await waitFor(() =>
+      expect(codeViewMock.scrollTo).toHaveBeenCalledWith(
+        expect.objectContaining({ ...target, id: 'diff:src/second.ts:unstaged' }),
+      ),
+    );
+    if (target.type === 'line') {
+      expect(codeViewMock.setSelectedLines).toHaveBeenCalledWith({
+        id: 'diff:src/second.ts:unstaged',
+        range: { end: lineNumber, endSide: target.side, side: target.side, start: lineNumber },
+      });
+    } else {
+      expect(codeViewMock.setSelectedLines).not.toHaveBeenCalled();
+    }
+  },
+);
 
 test('reload scroll target is retried until the selected item renders', async () => {
   const container = document.createElement('div');
@@ -1570,7 +1707,7 @@ test('read-only markdown previews trigger CodeView layout remeasurement after he
     '![diagram](https://example.com/diagram.png)\n',
     'markdown-image-layout',
   );
-  const markdownSectionId = 'plan.md:unstaged';
+  const markdownSectionId = 'notes.md:unstaged';
   const source = {
     description: '![flow](https://example.com/flow.png)',
     number: 12,
@@ -1591,7 +1728,7 @@ test('read-only markdown previews trigger CodeView layout remeasurement after he
   const markdownItemId = `diff:${markdownSectionId}`;
   const initialMarkdownVersion = getCodeViewItemVersion(markdownItemId);
   const markdownPreview = app.container.querySelector<HTMLElement>(
-    '[aria-label="Preview plan.md"]',
+    '[aria-label="Preview notes.md"]',
   );
   // The source description renders in CodeView's header region, where height
   // changes are observed by the viewer directly instead of item versions.
@@ -1621,7 +1758,7 @@ test('recycled Markdown previews retain their measured height during layout-only
   const file = createAddedMarkdownFile('# Long document\n', 'markdown-recycling');
   const props = {
     files: [file],
-    initialMarkdownPreviewSectionIds: new Set(['plan.md:unstaged']),
+    initialMarkdownPreviewSectionIds: new Set(['notes.md:unstaged']),
     isReadOnly: true,
   };
   await using app = await renderReact(<ReviewCodeViewHarness {...props} />);
@@ -1632,9 +1769,10 @@ test('recycled Markdown previews retain their measured height during layout-only
   using _geometry = vi
     .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     .mockImplementation(function (this: HTMLElement) {
-      return this.hasAttribute('data-line-annotation')
-        ? new DOMRect(0, 0, 900, 5000)
-        : getRect.call(this);
+      if (this.hasAttribute('data-line-annotation')) {
+        return new DOMRect(0, 0, 900, 5000);
+      }
+      return this.hasAttribute('data-line') ? new DOMRect(0, 0, 900, 20) : getRect.call(this);
     });
   const container = document.createElement('div');
   container.className = 'code-view';
@@ -1661,7 +1799,7 @@ test('recycled Markdown previews retain their measured height during layout-only
     rendered.instance.cleanUp(true);
     await act(async () => {
       app.container
-        .querySelector('[aria-label="Preview plan.md"]')
+        .querySelector('[aria-label="Preview notes.md"]')
         ?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
     const next = codeViewMock.lastItems.find(({ id }) => id === rendered.id);
@@ -1680,15 +1818,15 @@ test('recycled Markdown previews retain their measured height during layout-only
 
 test('Markdown previews reserve their last measured height while a recycled editor loads', async () => {
   const file = createLoadedMarkdownFile('# Document\n', 'markdown-loading');
-  const itemId = 'diff:plan.md:unstaged';
-  markdownEditorMock.heightByAriaLabel.set('Edit plan.md', 5000);
+  const itemId = 'diff:notes.md:unstaged';
+  markdownEditorMock.heightByAriaLabel.set('Edit notes.md', 5000);
   await using app = await renderReact(<ReviewCodeViewHarness files={[file]} />);
   await editMarkdown(app.container);
   const rerender = () => app.rerender(<ReviewCodeViewHarness files={[file]} />);
   const remountLoadingEditor = async () => {
     codeViewMock.hiddenAnnotationItemIds.add(itemId);
     await rerender();
-    markdownEditorMock.loadingPaths.add('plan.md');
+    markdownEditorMock.loadingPaths.add('notes.md');
     codeViewMock.hiddenAnnotationItemIds.delete(itemId);
     await rerender();
   };
@@ -1702,7 +1840,7 @@ test('Markdown previews reserve their last measured height while a recycled edit
   ).toBe('5000px');
 
   // Once ready, a genuinely shorter document must be allowed to shrink.
-  markdownEditorMock.heightByAriaLabel.set('Edit plan.md', 2000);
+  markdownEditorMock.heightByAriaLabel.set('Edit notes.md', 2000);
   markdownEditorMock.loadingPaths.clear();
   await act(async () => {
     window.dispatchEvent(new Event('markdown-loaded'));
@@ -1905,6 +2043,24 @@ const renderLocalReviewComment = async ({
   return { textarea, view };
 };
 
+test('a blur in the same turn as the final inline edit commits the latest text', async () => {
+  const onUpdateComment = vi.fn();
+  const { textarea, view } = await renderLocalReviewComment({
+    body: 'Previous',
+    onAskCodex: vi.fn(),
+    onCommentDraftChange: () => {
+      const active = document.activeElement as HTMLTextAreaElement | null;
+      if (active?.value === 'Latest') {
+        active.blur();
+      }
+    },
+    onUpdateComment,
+  });
+  await using _view = view;
+  await setInputValue(textarea, 'Latest');
+  await waitFor(() => expect(onUpdateComment).toHaveBeenCalledWith('comment-1', 'Latest'));
+});
+
 const pressCommentShortcut = async (textarea: HTMLTextAreaElement, altKey: boolean) => {
   await act(async () => {
     textarea.dispatchEvent(
@@ -1973,13 +2129,6 @@ function StatefulReviewCommentHarness({
 }
 
 test('pointer-driven comment blurs preserve each newly focused editor across repeated moves', async () => {
-  // Keep jsdom's animation-frame scheduler alive across this timeout-only test.
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  using _timers = {
-    [Symbol.dispose]() {
-      vi.useRealTimers();
-    },
-  };
   const randomUUID = vi
     .spyOn(crypto, 'randomUUID')
     .mockReturnValueOnce('00000000-0000-4000-8000-000000000002')
@@ -2052,8 +2201,8 @@ test('pointer-driven comment blurs preserve each newly focused editor across rep
         },
         { item },
       );
+      expect(onUpdateComment).toHaveBeenCalledTimes(updateCountBeforeBlur);
     });
-    expect(onUpdateComment).toHaveBeenCalledTimes(updateCountBeforeBlur);
 
     const destinationEditor = view.container.querySelector<HTMLTextAreaElement>(
       `[aria-label="Comment on src/comment.ts New line ${lineNumber}"]`,
@@ -2065,7 +2214,9 @@ test('pointer-driven comment blurs preserve each newly focused editor across rep
       id: expectedCommentId,
     });
 
-    await act(async () => vi.advanceTimersByTime(0));
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
 
     // The deferred blur belongs to the previous editor. It must not clear the
     // destination editor's active draft after that editor has received focus.
@@ -2210,6 +2361,100 @@ test('a Codex reply does not repeatedly invalidate the diff item layout', async 
   expect(codeViewMock.renderCount).toBe(renderCountBeforeReply + 1);
 });
 
+test('an inline reply keeps its author when the active agent changes', async () => {
+  const file = createChangedFile('src/comment.ts');
+  const comment: ReviewComment = {
+    body: 'Explain this change.',
+    codexReply: { agentId: 'codex', body: 'It reuses the parser.', status: 'ready' },
+    filePath: file.path,
+    id: 'comment-1',
+    lineNumber: 1,
+    sectionId: 'src/comment.ts:unstaged',
+    side: 'additions',
+  };
+  await using view = await renderReact(
+    <ReviewCodeViewHarness comments={[comment]} files={[file]} />,
+  );
+  await view.rerender(
+    <ReviewCodeViewHarness
+      agentId="agy"
+      agentLabel="Antigravity"
+      comments={[comment]}
+      files={[file]}
+    />,
+  );
+  expect(view.container.querySelector('.review-comment-header.codex')?.textContent).toBe('Codex');
+  expect(view.container.querySelector('[aria-label="Codex reply"]')).not.toBeNull();
+});
+
+test('review comment headers display single-line, range, and file labels', async () => {
+  const file = createChangedFile('src/comment.ts', {
+    patch:
+      'diff --git a/src/comment.ts b/src/comment.ts\n@@ -1,2 +1,2 @@\n-old1\n-old2\n+new1\n+new2\n',
+  });
+  const comments: Array<ReviewComment> = [
+    {
+      body: 'Single line note.',
+      filePath: file.path,
+      id: 'comment-single',
+      lineNumber: 1,
+      sectionId: 'src/comment.ts:unstaged',
+      side: 'additions',
+    },
+    {
+      body: 'Multi-line note.',
+      filePath: file.path,
+      id: 'comment-range',
+      lineNumber: 2,
+      sectionId: 'src/comment.ts:unstaged',
+      side: 'additions',
+      startLineNumber: 1,
+    },
+    {
+      body: 'Deleted line note.',
+      filePath: file.path,
+      id: 'comment-old',
+      lineNumber: 1,
+      sectionId: 'src/comment.ts:unstaged',
+      side: 'deletions',
+    },
+    {
+      body: 'Deleted range note.',
+      filePath: file.path,
+      id: 'comment-old-range',
+      lineNumber: 2,
+      sectionId: 'src/comment.ts:unstaged',
+      side: 'deletions',
+      startLineNumber: 1,
+    },
+    {
+      body: 'Cross-side note.',
+      filePath: file.path,
+      id: 'comment-cross-side',
+      lineNumber: 2,
+      sectionId: 'src/comment.ts:unstaged',
+      side: 'additions',
+      startLineNumber: 1,
+      startSide: 'deletions',
+    },
+    {
+      anchor: 'file',
+      body: 'File note.',
+      filePath: file.path,
+      id: 'comment-file',
+      sectionId: 'src/comment.ts:unstaged',
+    },
+  ];
+  await using view = await renderReact(
+    <ReviewCodeViewHarness comments={comments} files={[file]} />,
+  );
+
+  const labels = [...view.container.querySelectorAll('.review-comment-line-label')].map(
+    (element) => element.textContent,
+  );
+  expect(labels).toEqual(['L1', 'L1–L2', 'Old L1', 'Old L1–L2', 'Old L1 to L2', 'File']);
+});
+
 test('failed pull request comments keep their draft and can be retried', async () => {
   const file = createChangedFile('src/comment.ts');
   const comment = {
@@ -2330,7 +2575,7 @@ test('file comments can be created for GitLab merge requests but not GitHub pull
     '.codiff-file-comment-button',
   );
   expect(fileCommentButton).not.toBeNull();
-  expect(fileCommentButton?.classList.contains('codiff-button')).toBe(true);
+  expect(fileCommentButton?.classList.contains('nkzw-button')).toBe(true);
   await act(async () => fileCommentButton?.click());
   expect(onCreateComment).toHaveBeenCalledWith({
     anchor: 'file',
@@ -2524,7 +2769,15 @@ const getReviewCodeViewHandlers = () => {
     item,
     onGutterUtilityClick: options.onGutterUtilityClick as unknown as ReviewLineRangeHandler,
     onLineClick: options.onLineClick as unknown as ReviewLineClickHandler,
+    onLineSelectionChange: options.onLineSelectionChange as unknown as ReviewLineRangeHandler,
     onLineSelectionEnd: options.onLineSelectionEnd as unknown as ReviewLineRangeHandler,
+    onLineSelectionStart: options.onLineSelectionStart as unknown as ReviewLineRangeHandler,
+    onPostRender: options.onPostRender as unknown as (
+      node: HTMLElement,
+      instance: unknown,
+      phase: string,
+      context: { item: unknown },
+    ) => void,
   };
 };
 
@@ -2564,7 +2817,7 @@ test('modifier-clicking an identifier finds and opens its definition without com
       onOpenDefinition={onOpenDefinition}
     />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2627,7 +2880,7 @@ test('macOS Control-click keeps the context-menu gesture instead of finding a de
   await using _view = await renderReact(
     <ReviewCodeViewHarness files={[file]} onFindDefinitions={onFindDefinitions} />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2694,7 +2947,7 @@ test('definition results inside the rendered diff jump in Codiff instead of open
       onOpenDefinition={onOpenDefinition}
     />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2775,7 +3028,7 @@ test('historical definitions outside the diff do not open the current checkout',
       source={{ ref: 'abcdef0', type: 'commit' }}
     />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2835,7 +3088,7 @@ test('definition search rejection becomes an unavailable result', async () => {
       onOpenDefinition={() => {}}
     />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2894,7 +3147,7 @@ test('definition result is invalidated when the review source changes', async ()
       onOpenDefinition={() => {}}
     />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2951,7 +3204,7 @@ test('modifier navigation follows file hosts reused by CodeView virtualization',
   await using _view = await renderReact(
     <ReviewCodeViewHarness files={[file]} onFindDefinitions={onFindDefinitions} />,
   );
-  await using _platform = {
+  using _platform = {
     [Symbol.dispose]() {
       platform.mockRestore();
     },
@@ -2969,7 +3222,7 @@ test('modifier navigation follows file hosts reused by CodeView virtualization',
   const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
   document.body.append(host);
 
-  await using _host = {
+  using _host = {
     [Symbol.dispose]() {
       host.remove();
     },
@@ -3261,6 +3514,156 @@ test('line content clicks only ignore text selected on the clicked line', async 
   expect(onCreateComment).toHaveBeenCalledTimes(4);
 });
 
+test('line drag selection stays uniform in both directions and keeps the commented range highlighted', async () => {
+  const file = createChangedFile('src/drag.ts', {
+    patch:
+      'diff --git a/src/drag.ts b/src/drag.ts\n@@ -1,3 +1,3 @@\n-old1\n-old2\n-old3\n+new1\n+new2\n+new3\n',
+  });
+  const onCreateComment = vi.fn();
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  for (const attr of ['data-deletions', 'data-additions'] as const) {
+    const code = document.createElement('code');
+    code.setAttribute('data-code', '');
+    code.setAttribute(attr, '');
+    for (const line of [1, 2, 3]) {
+      const gutter = document.createElement('div');
+      gutter.setAttribute('data-column-number', String(line));
+      const content = document.createElement('div');
+      content.setAttribute('data-line', String(line));
+      code.append(gutter, content);
+    }
+    shadow.append(code);
+  }
+
+  const initialComment: ReviewComment = {
+    body: 'Range note',
+    filePath: file.path,
+    id: 'comment-drag',
+    lineNumber: 3,
+    sectionId: 'src/drag.ts:unstaged',
+    side: 'additions',
+    startLineNumber: 2,
+  };
+
+  await using view = await renderReact(
+    <ReviewCodeViewHarness
+      comments={[initialComment]}
+      files={[file]}
+      onCreateComment={onCreateComment}
+    />,
+  );
+
+  const { item, onLineSelectionChange, onLineSelectionEnd, onLineSelectionStart, onPostRender } =
+    getReviewCodeViewHandlers();
+  codeViewMock.renderedElements.set((item as { id: string }).id, host);
+
+  const renderCountBeforeDrag = codeViewMock.renderCount;
+  await act(async () => {
+    onLineSelectionStart({ end: 2, side: 'additions', start: 2 }, { item });
+  });
+  expect(host.getAttribute('data-codiff-line-selecting')).toBe('');
+
+  await act(async () => {
+    onLineSelectionChange({ end: 1, side: 'additions', start: 2 }, { item });
+  });
+  expect(host.getAttribute('data-codiff-line-selecting')).toBe('');
+  expect(codeViewMock.renderCount).toBe(renderCountBeforeDrag);
+
+  await act(async () => {
+    onLineSelectionChange({ end: 3, side: 'additions', start: 2 }, { item });
+    onLineSelectionEnd({ end: 3, side: 'additions', start: 2 }, { item });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(host.hasAttribute('data-codiff-line-selecting')).toBe(false);
+
+  const highlightedLines = () =>
+    [...shadow.querySelectorAll<HTMLElement>('[data-line][data-codiff-comment-line]')].map(
+      (element) =>
+        `${element.closest('[data-additions]') ? 'add' : 'del'}:${element.getAttribute('data-line')}`,
+    );
+  expect(highlightedLines()).toEqual(['add:2', 'add:3']);
+
+  for (const el of shadow.querySelectorAll('[data-codiff-comment-line]')) {
+    el.removeAttribute('data-codiff-comment-line');
+  }
+  await act(async () => {
+    onPostRender(host, null, 'render', { item });
+  });
+  expect(highlightedLines()).toEqual(['add:2', 'add:3']);
+
+  const textarea = view.container.querySelector<HTMLTextAreaElement>('.review-comment-input');
+  if (!textarea) {
+    throw new Error('Expected comment textarea.');
+  }
+  await act(async () => {
+    textarea.focus();
+  });
+  await act(async () => {
+    textarea.blur();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(highlightedLines()).toEqual([]);
+
+  // Cancelled drag clears the selecting state via window pointercancel.
+  await act(async () => {
+    onLineSelectionStart({ end: 1, side: 'additions', start: 1 }, { item });
+  });
+  expect(host.getAttribute('data-codiff-line-selecting')).toBe('');
+  await act(async () => {
+    window.dispatchEvent(new Event('pointercancel'));
+  });
+  expect(host.hasAttribute('data-codiff-line-selecting')).toBe(false);
+});
+
+test('applyActiveCommentLineHighlight isolates sides in unified diff markup', async () => {
+  const { applyActiveCommentLineHighlight } = await import('../lib/review-comments.ts');
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const code = document.createElement('code');
+  code.setAttribute('data-code', '');
+  code.setAttribute('data-unified', '');
+  for (const [line, type] of [
+    ['1', 'change-deletion'],
+    ['2', 'change-deletion'],
+    ['1', 'change-addition'],
+    ['2', 'context'],
+  ] as const) {
+    const row = document.createElement('div');
+    row.setAttribute('data-line', line);
+    row.setAttribute('data-line-type', type);
+    code.append(row);
+  }
+  shadow.append(code);
+
+  applyActiveCommentLineHighlight([{ element: host, id: 'item-1' }], {
+    endLine: 2,
+    itemId: 'item-1',
+    side: 'deletions',
+    startLine: 1,
+  });
+  expect(
+    [...shadow.querySelectorAll('[data-codiff-comment-line]')].map(
+      (el) => `${el.getAttribute('data-line-type')}:${el.getAttribute('data-line')}`,
+    ),
+  ).toEqual(['change-deletion:1', 'change-deletion:2']);
+
+  applyActiveCommentLineHighlight([{ element: host, id: 'item-1' }], {
+    endLine: 2,
+    itemId: 'item-1',
+    side: 'additions',
+    startLine: 1,
+  });
+  expect(
+    [...shadow.querySelectorAll('[data-codiff-comment-line]')].map(
+      (el) => `${el.getAttribute('data-line-type')}:${el.getAttribute('data-line')}`,
+    ),
+  ).toEqual(['change-addition:1', 'context:2']);
+
+  applyActiveCommentLineHighlight([{ element: host, id: 'item-1' }], null);
+  expect(shadow.querySelectorAll('[data-codiff-comment-line]')).toHaveLength(0);
+});
+
 test('viewed state and collapse synchronize when switching between tree and walkthrough', async () => {
   const file = createChangedFile('src/shared.ts', {
     patch: '@@ -1 +1 @@\n-old\n+new\n@@ -10 +10 @@\n-before\n+after\n',
@@ -3294,13 +3697,11 @@ test('viewed state and collapse synchronize when switching between tree and walk
     );
   }
   await using view = await renderReact(<Harness />);
-  const buttons = () => [
-    ...view.container.querySelectorAll<HTMLButtonElement>('.codiff-viewed-button'),
-  ];
+  const buttons = () => [...view.container.querySelectorAll<HTMLInputElement>('.codiff-viewed')];
   const collapsedCount = () => view.container.querySelectorAll('[aria-label="Expand file"]').length;
   await act(async () => buttons()[0].click());
   await view.rerender(<Harness walkthrough />);
-  expect(buttons().map((button) => button.getAttribute('aria-pressed'))).toEqual(['true', 'true']);
+  expect(buttons().map((button) => button.checked)).toEqual([true, true]);
   expect(collapsedCount()).toBe(2);
   // A viewed block can still be opened explicitly.
   await act(async () =>
@@ -3309,20 +3710,17 @@ test('viewed state and collapse synchronize when switching between tree and walk
   expect(collapsedCount()).toBe(1);
   await act(async () => buttons()[0].click());
   await view.rerender(<Harness />);
-  expect(buttons()[0].getAttribute('aria-pressed')).toBe('false');
+  expect(buttons()[0].checked).toBe(false);
   expect(collapsedCount()).toBe(0);
   await view.rerender(<Harness walkthrough />);
-  expect(buttons().map((button) => button.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+  expect(buttons().map((button) => button.checked)).toEqual([false, true]);
   await act(async () => buttons()[0].click());
   await view.rerender(<Harness />);
-  expect(buttons()[0].getAttribute('aria-pressed')).toBe('true');
+  expect(buttons()[0].checked).toBe(true);
   expect(collapsedCount()).toBe(1);
   await act(async () => buttons()[0].click());
   await view.rerender(<Harness walkthrough />);
-  expect(buttons().map((button) => button.getAttribute('aria-pressed'))).toEqual([
-    'false',
-    'false',
-  ]);
+  expect(buttons().map((button) => button.checked)).toEqual([false, false]);
   expect(collapsedCount()).toBe(0);
 });
 

@@ -1,0 +1,44 @@
+diff --git a/dist/utils/renderDiffWithHighlighter.js b/dist/utils/renderDiffWithHighlighter.js
+--- a/dist/utils/renderDiffWithHighlighter.js
++++ b/dist/utils/renderDiffWithHighlighter.js
+@@ -20,0 +21,4 @@
++	// A focused diff can start inside the source file while keeping its original line indices.
++	const firstHunk = diff.hunks[0];
++	const preserveLineIndices = isWindowedHighlight || (!diff.isPartial && firstHunk != null &&
++		(firstHunk.additionLineIndex > firstHunk.collapsedBefore || firstHunk.deletionLineIndex > firstHunk.collapsedBefore));
+@@ -41 +45 @@
+-		if (isWindowedHighlight) {
++		if (preserveLineIndices) {
+@@ -107 +111 @@
+-		if (shouldGroupAll) {
++		if (shouldGroupAll && !preserveLineIndices) {
+@@ -120 +124,6 @@
+-		]]) if (segments.length > 0) for (const segment of segments) for (let index = 0; index < segment.count; index++) target[segment.targetIndex + index] = lines[segment.originalOffset + index];
++		]]) if (segments.length > 0) for (const segment of segments) for (let index = 0; index < segment.count; index++) {
++			const sourceIndex = segment.originalOffset + index;
++			const targetIndex = segment.targetIndex + index;
++			if (lazyLineAST) setDeferredArrayItem(target, targetIndex, () => lines[sourceIndex]);
++			else target[targetIndex] = lines[sourceIndex];
++		}
+diff --git a/dist/worker/workerHandlers-D3BjRv3K.js b/dist/worker/workerHandlers-D3BjRv3K.js
+--- a/dist/worker/workerHandlers-D3BjRv3K.js
++++ b/dist/worker/workerHandlers-D3BjRv3K.js
+@@ -1183,0 +1184,4 @@
++	// A focused diff can start inside the source file while keeping its original line indices.
++	const firstHunk = diff.hunks[0];
++	const preserveLineIndices = isWindowedHighlight || (!diff.isPartial && firstHunk != null &&
++		(firstHunk.additionLineIndex > firstHunk.collapsedBefore || firstHunk.deletionLineIndex > firstHunk.collapsedBefore));
+@@ -1204 +1208 @@
+-		if (isWindowedHighlight) {
++		if (preserveLineIndices) {
+@@ -1270 +1274 @@
+-		if (shouldGroupAll) {
++		if (shouldGroupAll && !preserveLineIndices) {
+@@ -1283 +1287,6 @@
+-		]]) if (segments.length > 0) for (const segment of segments) for (let index = 0; index < segment.count; index++) target[segment.targetIndex + index] = lines[segment.originalOffset + index];
++		]]) if (segments.length > 0) for (const segment of segments) for (let index = 0; index < segment.count; index++) {
++			const sourceIndex = segment.originalOffset + index;
++			const targetIndex = segment.targetIndex + index;
++			if (lazyLineAST) setDeferredArrayItem(target, targetIndex, () => lines[sourceIndex]);
++			else target[targetIndex] = lines[sourceIndex];
++		}

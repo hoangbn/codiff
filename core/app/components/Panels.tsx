@@ -1,19 +1,26 @@
-import type { MarkdownEditorHandle } from '@nkzw/mdx-editor';
+import {
+  Button,
+  Disclosure,
+  Notification,
+  Popover,
+  SearchField,
+  useCopiedState,
+} from '@nkzw/design';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/CaretDown';
 import { CaretUpIcon as CaretUp } from '@phosphor-icons/react/CaretUp';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/ChatCircle';
 import { CheckIcon as Check } from '@phosphor-icons/react/Check';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/CheckCircle';
-import { CircleNotchIcon as CircleNotch } from '@phosphor-icons/react/CircleNotch';
+import { PaperPlaneTiltIcon as PaperPlaneTilt } from '@phosphor-icons/react/PaperPlaneTilt';
 import { PowerIcon as Power } from '@phosphor-icons/react/Power';
 import { SealQuestionIcon as SealQuestion } from '@phosphor-icons/react/SealQuestion';
+import { TextAaIcon as TextAa } from '@phosphor-icons/react/TextAa';
 import { WarningOctagonIcon as WarningOctagon } from '@phosphor-icons/react/WarningOctagon';
 import { XIcon as X } from '@phosphor-icons/react/X';
 import { Copy as LucideCopy } from 'lucide-react';
 import {
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -22,18 +29,25 @@ import {
 import { matchesShortcut } from '../../config/keymap.ts';
 import type { CodiffKeymap } from '../../config/types.ts';
 import type { RepositoryLoadError, ReviewComment } from '../../lib/app-types.ts';
-import { buildReviewCommentsMarkdown } from '../../lib/review-comments.ts';
+import {
+  buildReviewCommentsMarkdown,
+  isDraftFromEarlierRevision,
+} from '../../lib/review-comments.ts';
 import type {
   ChangedFile,
   CodiffUpdateStatus,
-  PullRequestMergeOptions,
   PullRequestMergeState,
   PullRequestReviewEvent,
+  ReviewSummaryDraft,
   PullRequestReviewStatus,
 } from '../../types.ts';
-import { Button, buttonVariants } from './Button.tsx';
+import {
+  useDiffSearchNavigation,
+  type DiffSearchNavigation,
+} from '../hooks/useDiffSearchNavigation.ts';
+import { useReviewSummaryDraft } from '../hooks/useReviewSummaryDraft.ts';
 import { MarkdownEditor } from './LazyMarkdownEditor.tsx';
-import { useCopiedState } from './useCopiedState.ts';
+import type { MarkdownEditorHandle } from './MarkdownEditor.tsx';
 
 export function ReviewSourceLoading() {
   const [visible, setVisible] = useState(false);
@@ -63,27 +77,18 @@ export function RepositoryChangeBanner({
   if (!visible && dismissed) {
     setDismissed(false);
   }
-  const isVisible = visible && !dismissed;
-
-  return (
-    <div aria-live="polite" className={`repository-change-banner${isVisible ? ' visible' : ''}`}>
-      <span className="repository-change-banner-content">
-        <span>Local changes detected,</span>
-        <button className="repository-change-reload" onClick={onRefresh} type="button">
-          refresh to see them.
-        </button>
-      </span>
-      <button
-        aria-label="Dismiss update banner"
-        className="repository-change-dismiss"
-        onClick={() => setDismissed(true)}
-        title="Dismiss"
-        type="button"
-      >
-        <X aria-hidden className="diff-search-icon" size={15} weight="bold" />
-      </button>
-    </div>
-  );
+  return visible && !dismissed ? (
+    <Notification
+      action={onRefresh}
+      actionLabel="refresh to see them."
+      className="repository-change-banner"
+      dismissLabel="Dismiss update banner"
+      onDismiss={() => setDismissed(true)}
+      tone="success"
+    >
+      Local changes detected,
+    </Notification>
+  ) : null;
 }
 
 export type { CodiffUpdateStatus as UpdateStatus } from '../../types.ts';
@@ -99,12 +104,16 @@ export function UpdatePill({
 }) {
   const { currentVersion, message, phase, strategy, version } = status;
 
+  const [retry, setRetry] = useState(false);
+  const updating = phase === 'updating';
+  const fork = strategy === 'fork';
+  const failed = phase === 'error' || (updating && retry && !fork);
+
   if (phase === 'idle') {
     return null;
   }
 
   const actionable = phase === 'available' || phase === 'error';
-  const fork = strategy === 'fork';
   const applyEffect = fork
     ? 'Runs Codex with full local access to rebase the fork, build, reinstall and restart this app.'
     : strategy === 'squirrel'
@@ -132,39 +141,39 @@ export function UpdatePill({
   return (
     <div aria-live="polite" className="update-pill-anchor">
       <Button
-        className={`update-pill ${phase === 'installerReady' ? 'installer-ready' : phase}`}
+        aria-busy={updating || undefined}
+        className={`update-pill ${phase === 'installerReady' ? 'installer-ready' : failed ? 'error' : 'available'}`}
         disabled={!actionable}
-        onClick={onApply}
+        onClick={() => {
+          setRetry(phase === 'error');
+          onApply();
+        }}
         title={title}
+        tone={failed ? 'danger' : undefined}
         type="button"
       >
-        {phase === 'updating' ? (
-          <CircleNotch aria-hidden className="update-pill-spinner" size={14} weight="bold" />
-        ) : phase === 'error' ? (
-          <WarningOctagon aria-hidden size={14} weight="bold" />
-        ) : null}
+        {failed ? <WarningOctagon aria-hidden size={14} weight="bold" /> : null}
         <span>
-          {phase === 'available'
-            ? fork
+          {fork
+            ? phase === 'available'
               ? 'Update Fork'
-              : 'Update'
-            : phase === 'updating'
-              ? fork
+              : phase === 'updating'
                 ? 'Updating Fork…'
-                : 'Updating…'
-              : phase === 'updated'
-                ? 'Fork Updated'
-                : phase === 'installerReady'
-                  ? 'Quit to finish update'
-                  : fork
-                    ? 'Retry Fork Update'
-                    : 'Update failed. Try again'}
+                : phase === 'updated'
+                  ? 'Fork Updated'
+                  : 'Retry Fork Update'
+            : phase === 'installerReady'
+              ? 'Quit to finish update'
+              : failed
+                ? 'Update failed. Try again'
+                : 'Update'}
         </span>
       </Button>
-      {(actionable || phase === 'updated') && onDismiss ? (
+      {(actionable || updating || phase === 'updated') && onDismiss ? (
         <button
           aria-label="Dismiss update"
           className="update-pill-dismiss"
+          disabled={updating}
           onClick={onDismiss}
           title="Dismiss"
           type="button"
@@ -183,29 +192,15 @@ export function WalkthroughOutdatedBanner({
   onDismiss: () => void;
   reason: string | null;
 }) {
-  const isVisible = reason != null;
-
-  return (
-    <div
-      aria-live="polite"
-      className={`walkthrough-outdated-banner${isVisible ? ' visible' : ''}`}
-      role="status"
+  return reason ? (
+    <Notification
+      className="walkthrough-outdated-banner"
+      dismissLabel="Dismiss walkthrough banner"
+      onDismiss={onDismiss}
     >
-      <span className="walkthrough-outdated-banner-content">
-        <strong>Walkthrough out of date.</strong>
-        <span>{reason ?? ''} Showing history instead.</span>
-      </span>
-      <button
-        aria-label="Dismiss walkthrough banner"
-        className="repository-change-dismiss"
-        onClick={onDismiss}
-        title="Dismiss"
-        type="button"
-      >
-        <X aria-hidden className="diff-search-icon" size={15} weight="bold" />
-      </button>
-    </div>
-  );
+      <strong>Walkthrough out of date.</strong> {reason} Showing history instead.
+    </Notification>
+  ) : null;
 }
 
 export function FirstRunPanel({
@@ -235,20 +230,73 @@ export function FirstRunPanel({
         open a Git repository.
       </p>
       <div className="empty-panel-actions">
-        <button disabled={installing} onClick={onInstallTerminalHelper} type="button">
-          {installing ? 'Installing...' : 'Install Terminal Helper'}
-        </button>
+        <Button disabled={installing} onClick={onInstallTerminalHelper} type="button">
+          Install Terminal Helper
+        </Button>
         {!agentSkillInstalled ? (
-          <button disabled={agentSkillInstalling} onClick={onInstallAgentSkill} type="button">
-            {agentSkillInstalling ? 'Installing...' : `Install ${agentSkillLabel}`}
-          </button>
+          <Button disabled={agentSkillInstalling} onClick={onInstallAgentSkill} type="button">
+            Install {agentSkillLabel}
+          </Button>
         ) : null}
       </div>
     </>
   );
 }
 
-export function RepositoryLoadErrorPanel({ error }: { error: RepositoryLoadError }) {
+function MissingPullRequest({
+  error,
+  onOpen,
+}: {
+  error: Extract<RepositoryLoadError, { kind: 'missing-pr' }>;
+  onOpen: (url: string) => Promise<void>;
+}) {
+  const [matches, setMatches] = useState<
+    Awaited<ReturnType<typeof window.codiff.findPullRequestAlternatives>>
+  >([]);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void window.codiff
+      .findPullRequestAlternatives(error.url)
+      .then((results) => {
+        if (current) {
+          setMatches(results);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [error.url]);
+  return (
+    <>
+      <strong>{error.message}</strong>
+      {matches.map(({ repo, url }) => (
+        <Button
+          disabled={pending}
+          key={url}
+          onClick={() => {
+            setPending(true);
+            void onOpen(url).finally(() => setPending(false));
+          }}
+        >
+          Open #{error.number} on {repo}
+        </Button>
+      ))}
+    </>
+  );
+}
+
+export function RepositoryLoadErrorPanel({
+  error,
+  onOpen,
+}: {
+  error: RepositoryLoadError;
+  onOpen: (url: string) => Promise<void>;
+}) {
+  if (error.kind === 'missing-pr') {
+    return <MissingPullRequest error={error} key={error.url} onOpen={onOpen} />;
+  }
   if (error.kind === 'not-a-repository') {
     return (
       <>
@@ -272,127 +320,238 @@ export function RepositoryLoadErrorPanel({ error }: { error: RepositoryLoadError
 
 export function AgentUnavailablePanel({
   agentLabel,
+  onRetry,
   onShowFiles,
   reason,
-  title,
 }: {
   agentLabel: string;
+  onRetry: () => void;
   onShowFiles: () => void;
   reason?: string;
-  title?: string;
 }) {
   return (
     <>
-      <strong>{title ?? `${agentLabel} CLI not found`}</strong>
+      <strong>{agentLabel} CLI not found</strong>
       <p>
         {reason ??
           `Install ${agentLabel} and verify its CLI works in Terminal, then try the walkthrough again.`}
       </p>
       <div className="empty-panel-actions">
-        <button onClick={onShowFiles} type="button">
+        <Button onClick={onRetry} type="button">
+          Retry Walkthrough
+        </Button>
+        <Button onClick={onShowFiles} type="button">
           Review Files
-        </button>
+        </Button>
       </div>
     </>
   );
 }
 
 export function DiffSearchPanel({
-  activeIndex,
-  focusRequest,
+  inputRef,
   keymap,
-  matchCount,
-  onChange,
-  onClose,
-  onNext,
-  onPrevious,
-  query,
-  visible,
-}: {
-  activeIndex: number;
-  focusRequest: number;
+  ...navigation
+}: DiffSearchNavigation & {
+  inputRef: (node: HTMLInputElement | null) => void;
   keymap: CodiffKeymap;
-  matchCount: number;
-  onChange: (query: string) => void;
-  onClose: () => void;
-  onNext: () => void;
-  onPrevious: () => void;
-  query: string;
-  visible: boolean;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    });
-  }, [focusRequest, visible]);
+  const { search } = navigation;
+  const { caseSensitive, currentMatchIndex, matchCount, navigate, searching, text, updateQuery } =
+    useDiffSearchNavigation(navigation);
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (event.nativeEvent.isComposing) {
+        return;
+      }
+
       if (matchesShortcut(event, keymap, 'closeSearch')) {
         event.preventDefault();
-        onClose();
+        search.close();
         return;
       }
 
       if (matchesShortcut(event, keymap, 'prevSearchMatch')) {
         event.preventDefault();
-        onPrevious();
+        navigate('previous');
         return;
       }
 
       if (matchesShortcut(event, keymap, 'nextSearchMatch')) {
         event.preventDefault();
-        onNext();
+        navigate('next');
       }
     },
-    [keymap, onClose, onNext, onPrevious],
+    [keymap, navigate, search],
   );
 
+  const matchLabel = text
+    ? matchCount > 0
+      ? currentMatchIndex != null
+        ? `${currentMatchIndex + 1}/${matchCount}`
+        : `${matchCount}`
+      : searching
+        ? '…'
+        : '0/0'
+    : '';
+
   return (
-    <div className={`diff-search-panel${visible ? ' visible' : ''}`}>
-      <input
-        aria-label="Search diffs"
+    <div
+      aria-label="Find in diffs"
+      className="diff-search-panel"
+      ref={search.panelRef}
+      role="search"
+    >
+      <SearchField
         className="diff-search-input"
-        onChange={(event) => onChange(event.currentTarget.value)}
+        label="Find in diffs"
+        onChange={(value) => updateQuery({ text: value })}
         onKeyDown={handleKeyDown}
-        placeholder="Find in diffs"
         ref={inputRef}
-        spellCheck={false}
-        type="search"
-        value={query}
+        value={text}
       />
-      <span className="diff-search-count">
-        {query.trim() ? (matchCount > 0 ? `${activeIndex + 1}/${matchCount}` : '0/0') : ''}
+      <span aria-live="polite" className="diff-search-count">
+        {matchLabel}
       </span>
-      <button
+      <Button
+        aria-label="Match case"
+        aria-pressed={caseSensitive}
+        className="diff-search-case"
+        icon={<TextAa aria-hidden className="diff-search-icon" size={15} weight="bold" />}
+        iconOnly
+        onClick={() => updateQuery({ caseSensitive: !caseSensitive })}
+        title="Match case"
+        type="button"
+        variant="quiet"
+      />
+      <Button
         aria-label="Previous match"
         disabled={matchCount === 0}
-        onClick={onPrevious}
+        icon={<CaretUp aria-hidden className="diff-search-icon" size={15} weight="bold" />}
+        iconOnly
+        onClick={() => navigate('previous')}
         title="Previous match"
         type="button"
-      >
-        <CaretUp aria-hidden className="diff-search-icon" size={15} weight="bold" />
-      </button>
-      <button
+        variant="quiet"
+      />
+      <Button
         aria-label="Next match"
         disabled={matchCount === 0}
-        onClick={onNext}
+        icon={<CaretDown aria-hidden className="diff-search-icon" size={15} weight="bold" />}
+        iconOnly
+        onClick={() => navigate('next')}
         title="Next match"
         type="button"
-      >
-        <CaretDown aria-hidden className="diff-search-icon" size={15} weight="bold" />
-      </button>
-      <button aria-label="Close search" onClick={onClose} title="Close" type="button">
-        <X aria-hidden className="diff-search-icon" size={15} weight="bold" />
-      </button>
+        variant="quiet"
+      />
+      <Button
+        aria-label="Close search"
+        icon={<X aria-hidden className="diff-search-icon" size={15} weight="bold" />}
+        iconOnly
+        onClick={() => search.close()}
+        title="Close"
+        type="button"
+        variant="quiet"
+      />
     </div>
+  );
+}
+
+export function EarlierReviewDrafts({
+  comments,
+  description = 'Copy any feedback you want to keep, then discard these drafts to submit your review.',
+  onDiscard,
+}: {
+  comments: ReadonlyArray<ReviewComment>;
+  description?: string;
+  onDiscard: (id: string) => void;
+}) {
+  if (!comments.length) {
+    return null;
+  }
+  return (
+    <Disclosure
+      className="earlier-review-drafts"
+      title={'Drafts from an earlier revision (' + comments.length + ')'}
+    >
+      <p>{description}</p>
+      {comments.map((comment) => (
+        <div key={comment.id}>
+          <strong>
+            {comment.filePath}
+            {comment.lineNumber != null && `:${comment.lineNumber}`}
+            {comment.feedback?.body === comment.body && (
+              <Check aria-label={comment.feedback.status} size={14} />
+            )}
+          </strong>
+          <p>{comment.body}</p>
+          <Button
+            appearance="tinted"
+            onClick={() => void navigator.clipboard.writeText(comment.body)}
+            size="small"
+          >
+            Copy
+          </Button>{' '}
+          <Button onClick={() => onDiscard(comment.id)} size="small">
+            Discard
+          </Button>
+        </div>
+      ))}
+    </Disclosure>
+  );
+}
+
+export function SendCommentsButton({
+  disabled,
+  send,
+}: {
+  disabled: boolean;
+  send: () => Promise<string | undefined>;
+}) {
+  const [sending, setSending] = useState(false);
+  const [sent, markSent] = useCopiedState(5000);
+  const [status, setStatus] = useState('');
+  const sendComments = async () => {
+    // Blur can briefly clear the draft state before click. Read the live refs in send().
+    if (sending) {
+      return;
+    }
+    setSending(true);
+    try {
+      const result = await send();
+      if (result) {
+        setStatus(result);
+        markSent();
+      }
+    } catch (error) {
+      window.alert(String(error));
+    } finally {
+      setSending(false);
+    }
+  };
+  const Icon = sent && disabled ? Check : PaperPlaneTilt;
+  return (
+    <>
+      <button
+        aria-busy={sending}
+        aria-disabled={disabled || sending}
+        aria-label="Send review comments to your agent"
+        className="copy-comments-button"
+        disabled={sending}
+        onClick={() => void sendComments()}
+        title="Send review comments to your agent"
+        type="button"
+      >
+        <Icon aria-hidden size={15} weight="bold" />
+        Send
+      </button>
+      {sent && (
+        <div className="panel-feedback-status" role="status">
+          {status}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -475,27 +634,53 @@ const getPullRequestReviewActionTitle = (
 
 function PullRequestReviewAction({
   disabled,
+  draftScope,
   event,
   hasPendingComments = false,
   icon,
   label,
   onSubmitReview,
+  reviewedBase,
+  reviewedHead,
   title,
 }: {
   disabled: boolean;
+  draftScope?: string;
   event: PullRequestReviewEvent;
   hasPendingComments?: boolean;
   icon: ReactNode;
   label: string;
-  onSubmitReview: (event: PullRequestReviewEvent, body?: string) => Promise<void> | void;
+  onSubmitReview: (
+    event: PullRequestReviewEvent,
+    body?: string,
+    summary?: ReviewSummaryDraft,
+  ) => Promise<void> | void;
+  reviewedBase?: string;
+  reviewedHead?: string;
   title: string;
 }) {
-  const [body, setBody] = useState('');
   const [open, setOpen] = useState(false);
+  const id = 'summary:' + event;
+  const {
+    change: changeBody,
+    latest: latestSummary,
+    reset,
+    summary,
+  } = useReviewSummaryDraft(draftScope, id, reviewedHead, reviewedBase);
+  const { body = '', error: saveError } = summary;
+  const changeOpen = (next: boolean) => {
+    if (next && draftScope) {
+      try {
+        reset(window.codiff?.readReviewSummary?.(draftScope, id));
+      } catch (error) {
+        window.alert(String(error));
+        return;
+      }
+    }
+    setOpen(next);
+  };
   const [previousDisabled, setPreviousDisabled] = useState(disabled);
   const editorRef = useRef<MarkdownEditorHandle>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const popoverId = useId();
   const trimmedBody = body.trim();
   const isApprove = event === 'APPROVE';
   const isComment = event === 'COMMENT';
@@ -525,24 +710,7 @@ function PullRequestReviewAction({
     const frame = window.requestAnimationFrame(() => {
       editorRef.current?.focus({ defaultSelection: 'rootEnd', preventScroll: true });
     });
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    const handlePointerDown = (event: PointerEvent) => {
-      // oxlint-disable-next-line @nkzw/no-instanceof
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('pointerdown', handlePointerDown);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      document.removeEventListener('keydown', handleKeyDown);
-      document.removeEventListener('pointerdown', handlePointerDown);
-    };
+    return () => window.cancelAnimationFrame(frame);
   }, [open]);
 
   if (disabled !== previousDisabled) {
@@ -553,16 +721,24 @@ function PullRequestReviewAction({
   }
 
   const submitWithComment = useCallback(() => {
-    if (disabled || !trimmedBody) {
+    const { body, error, saved } = latestSummary.current;
+    const text = body?.trim();
+    if (disabled || error || !text) {
       return;
     }
-    void Promise.resolve(onSubmitReview(event, trimmedBody))
+    if (saved && isDraftFromEarlierRevision(saved, reviewedHead, reviewedBase)) {
+      window.alert(
+        'This summary was written on an earlier PR revision. Review and edit it before submitting.',
+      );
+      return;
+    }
+    void Promise.resolve(saved ? onSubmitReview(event, text, saved) : onSubmitReview(event, text))
       .then(() => {
-        setBody('');
+        reset();
         setOpen(false);
       })
       .catch(() => {});
-  }, [disabled, event, onSubmitReview, trimmedBody]);
+  }, [latestSummary, disabled, event, onSubmitReview, reset, reviewedHead, reviewedBase]);
 
   const submitWithoutComment = useCallback(() => {
     if (primaryDisabled) {
@@ -589,83 +765,80 @@ function PullRequestReviewAction({
   );
 
   return (
-    <div className="review-submit-action" ref={rootRef}>
-      <div
-        className={buttonVariants({ className: `review-submit-button ${variant}` })}
-        data-disabled={disabled || undefined}
+    <div
+      className={`nkzw-button review-submit-button ${variant}`}
+      data-disabled={disabled || undefined}
+    >
+      <button
+        aria-label={actionLabel}
+        className="review-submit-primary"
+        disabled={primaryDisabled}
+        onClick={submitWithoutComment}
+        title={
+          isComment && !hasPendingComments
+            ? 'Add an inline comment or write a review comment from the menu'
+            : title
+        }
+        type="button"
       >
-        <button
-          aria-label={actionLabel}
-          className="review-submit-primary"
-          disabled={primaryDisabled}
-          onClick={submitWithoutComment}
-          title={
-            isComment && !hasPendingComments
-              ? 'Add an inline comment or write a review comment from the menu'
-              : title
-          }
-          type="button"
-        >
-          {icon}
-          <span>{label}</span>
-        </button>
-        <span aria-hidden className="review-submit-divider">
-          |
-        </span>
-        <button
-          aria-controls={popoverId}
-          aria-expanded={open}
-          aria-label={commentLabel}
-          className="review-submit-toggle"
-          disabled={disabled}
-          onClick={() => setOpen((current) => !current)}
-          title={commentLabel}
-          type="button"
-        >
-          <CaretDown
-            aria-hidden
-            className={`review-submit-chevron${open ? ' expanded' : ''}`}
-            size={13}
-            weight="bold"
-          />
-        </button>
-      </div>
-      {open ? (
-        <div
-          aria-label={`${label} with comment`}
-          className="review-submit-popover"
-          id={popoverId}
-          role="group"
-        >
-          <MarkdownEditor
-            ariaLabel={commentLabel}
-            autoFocus
-            className="review-comment-markdown-editor review-submit-popover-editor"
-            colorScheme="inherit"
-            contentClassName="review-comment-input general-comment-input"
-            density="compact"
-            onChange={setBody}
-            onKeyDown={handleEditorKeyDown}
-            placeholder={placeholder}
-            readOnly={disabled}
-            ref={editorRef}
-            spellCheck
-            value={body}
-            variant="embedded"
-          />
-          <div className="review-submit-popover-footer">
-            <Button
-              className={`review-submit-popover-submit ${variant}`}
-              disabled={disabled || !trimmedBody}
-              onClick={submitWithComment}
-              type="button"
-            >
-              {icon}
-              <span>{label}</span>
-            </Button>
+        {icon}
+        <span>{label}</span>
+      </button>
+      <span aria-hidden className="review-submit-divider">
+        |
+      </span>
+      <Popover
+        align="end"
+        className="review-submit-popover"
+        disabled={disabled}
+        label={`${label} with comment`}
+        onOpenChange={changeOpen}
+        open={open}
+        trigger={
+          <button
+            aria-label={commentLabel}
+            className="review-submit-toggle"
+            title={commentLabel}
+            type="button"
+          >
+            <CaretDown aria-hidden className="review-submit-chevron" size={13} weight="bold" />
+          </button>
+        }
+      >
+        <MarkdownEditor
+          ariaLabel={commentLabel}
+          autoFocus
+          className="review-comment-markdown-editor review-submit-popover-editor"
+          contentClassName="review-comment-input general-comment-input"
+          density="compact"
+          emojiShortcodes
+          onChange={changeBody}
+          onKeyDown={handleEditorKeyDown}
+          placeholder={placeholder}
+          readOnly={disabled}
+          ref={editorRef}
+          spellCheck
+          value={body}
+          variant="embedded"
+        />
+        {saveError && (
+          <div className="review-comment-error" role="alert">
+            {saveError}
           </div>
+        )}
+        <div className="review-submit-popover-footer">
+          <Button
+            className={`review-submit-popover-submit ${variant}`}
+            disabled={disabled || !!saveError || !trimmedBody}
+            onClick={submitWithComment}
+            tone={isApprove ? 'success' : isComment ? undefined : 'danger'}
+            type="button"
+          >
+            {icon}
+            <span>{label}</span>
+          </Button>
         </div>
-      ) : null}
+      </Popover>
     </div>
   );
 }
@@ -673,19 +846,29 @@ function PullRequestReviewAction({
 export function PullRequestReviewButtons({
   children,
   disabled,
+  draftScope,
   hasPendingComments,
   onClosePullRequest,
   onMarkPullRequestReady,
   onSubmitReview,
+  reviewedBase,
+  reviewedHead,
   reviewStatus,
   showCommentReview = false,
 }: {
   children?: ReactNode;
   disabled: boolean;
+  draftScope?: string;
   hasPendingComments: boolean;
   onClosePullRequest?: () => void;
   onMarkPullRequestReady?: () => void;
-  onSubmitReview: (event: PullRequestReviewEvent, body?: string) => Promise<void> | void;
+  onSubmitReview: (
+    event: PullRequestReviewEvent,
+    body?: string,
+    summary?: ReviewSummaryDraft,
+  ) => Promise<void> | void;
+  reviewedBase?: string;
+  reviewedHead?: string;
   reviewStatus?: PullRequestReviewStatus;
   showCommentReview?: boolean;
 }) {
@@ -713,6 +896,7 @@ export function PullRequestReviewButtons({
       {commentVisible ? (
         <PullRequestReviewAction
           disabled={disabled}
+          draftScope={draftScope}
           event="COMMENT"
           hasPendingComments={hasPendingComments}
           icon={
@@ -725,24 +909,30 @@ export function PullRequestReviewButtons({
           }
           label="Comment"
           onSubmitReview={onSubmitReview}
+          reviewedBase={reviewedBase}
+          reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'COMMENT', 'Submit review comments')}
         />
       ) : null}
       {!approveBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
+          draftScope={draftScope}
           event="APPROVE"
           icon={
             <Check aria-hidden className="review-submit-icon approve" size={15} weight="bold" />
           }
           label="Approve"
           onSubmitReview={onSubmitReview}
+          reviewedBase={reviewedBase}
+          reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'APPROVE', 'Approve review')}
         />
       ) : null}
       {!requestChangesBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
+          draftScope={draftScope}
           event="REQUEST_CHANGES"
           icon={
             <SealQuestion
@@ -754,6 +944,8 @@ export function PullRequestReviewButtons({
           }
           label="Request Changes"
           onSubmitReview={onSubmitReview}
+          reviewedBase={reviewedBase}
+          reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(
             reviewStatus,
             'REQUEST_CHANGES',
@@ -767,7 +959,6 @@ export function PullRequestReviewButtons({
           aria-label="Mark merge request as ready"
           className="review-submit-button ready"
           disabled={disabled}
-          pendingPlaceholder="Marking ready…"
           title={markReadyStatus.reason ?? 'Mark merge request as ready'}
           type="button"
         >
@@ -781,7 +972,6 @@ export function PullRequestReviewButtons({
           aria-label="Close merge request"
           className="review-submit-button close"
           disabled={disabled}
-          pendingPlaceholder="Closing…"
           title={closeStatus.reason ?? 'Close merge request'}
           type="button"
         >
@@ -793,10 +983,15 @@ export function PullRequestReviewButtons({
   );
 }
 
-export const isTerminalPullRequestMergeState = (mergeState: PullRequestMergeState) =>
-  mergeState.status === 'closed' || mergeState.status === 'merged';
+export const isTerminalPullRequestMergeState = (
+  mergeState: Pick<PullRequestMergeState, 'status'>,
+) => mergeState.status === 'closed' || mergeState.status === 'merged';
 
-export function PullRequestMergeStatusBadge({ mergeState }: { mergeState: PullRequestMergeState }) {
+export function PullRequestMergeStatusBadge({
+  mergeState,
+}: {
+  mergeState: Pick<PullRequestMergeState, 'status' | 'statusLabel' | 'reason'>;
+}) {
   if (!isTerminalPullRequestMergeState(mergeState)) {
     return null;
   }
@@ -814,208 +1009,5 @@ export function PullRequestMergeStatusBadge({ mergeState }: { mergeState: PullRe
       )}
       <span>{mergeState.statusLabel}</span>
     </span>
-  );
-}
-
-const mergeCheckTitle = (check: PullRequestMergeState['checks'][number]) =>
-  [check.label, check.detail].filter(Boolean).join(': ');
-
-const MergeRequirementIcon = ({
-  status,
-}: {
-  status: PullRequestMergeState['checks'][number]['status'];
-}) =>
-  status === 'success' ? (
-    <CheckCircle
-      aria-hidden
-      className="pull-request-merge-requirement-icon success"
-      size={16}
-      weight="fill"
-    />
-  ) : (
-    <WarningOctagon
-      aria-hidden
-      className="pull-request-merge-requirement-icon failed"
-      size={16}
-      weight="fill"
-    />
-  );
-
-const getMergePrimaryLabel = (mergeState: PullRequestMergeState) => {
-  if (mergeState.canMerge) {
-    return 'Merge';
-  }
-  if (mergeState.canSetAutoMerge) {
-    return 'Auto-Merge';
-  }
-  return 'Cannot Merge';
-};
-
-export function PullRequestMergeControls({
-  disabled,
-  isPending = false,
-  mergeState,
-  onCancelAutoMerge,
-  onMergePullRequest,
-}: {
-  disabled: boolean;
-  isPending?: boolean;
-  mergeState: PullRequestMergeState;
-  onCancelAutoMerge?: () => Promise<void> | void;
-  onMergePullRequest?: (
-    options: PullRequestMergeOptions & { autoMerge: boolean },
-  ) => Promise<void> | void;
-}) {
-  const optionsKey = `${mergeState.sha}:${String(mergeState.options.removeSourceBranch)}:${String(mergeState.options.squash)}`;
-  const defaultOptions = {
-    key: optionsKey,
-    removeSourceBranch: mergeState.options.removeSourceBranch,
-    squash: mergeState.options.squash,
-  };
-  const [selectedOptions, setSelectedOptions] = useState(defaultOptions);
-  const currentOptions = selectedOptions.key === optionsKey ? selectedOptions : defaultOptions;
-  const { removeSourceBranch, squash } = currentOptions;
-
-  const primaryActionDisabled =
-    disabled || !onMergePullRequest || (!mergeState.canMerge && !mergeState.canSetAutoMerge);
-  const cancelDisabled = disabled || !onCancelAutoMerge || !mergeState.canCancelAutoMerge;
-  const primaryLabel = getMergePrimaryLabel(mergeState);
-  const primaryTitle =
-    mergeState.reason ??
-    (mergeState.canMerge
-      ? 'Merge this merge request'
-      : mergeState.canSetAutoMerge
-        ? 'Merge this merge request when GitLab checks pass'
-        : primaryLabel);
-  const submitMerge = async () => {
-    if (primaryActionDisabled || !onMergePullRequest) {
-      return;
-    }
-    await onMergePullRequest({
-      autoMerge: !mergeState.canMerge && mergeState.canSetAutoMerge,
-      removeSourceBranch,
-      squash,
-    });
-  };
-  const cancelAutoMerge = async () => {
-    if (cancelDisabled || !onCancelAutoMerge) {
-      return;
-    }
-    await onCancelAutoMerge();
-  };
-  const pendingLabel = <em>Thinking…</em>;
-  if (isTerminalPullRequestMergeState(mergeState)) {
-    return null;
-  }
-
-  return (
-    <section
-      aria-label="Merge status"
-      className="review-comment-body source-description-body pull-request-merge-panel"
-      data-status={mergeState.status}
-    >
-      <div className="review-comment-header read-only pull-request-merge-summary">
-        <strong>{mergeState.statusLabel}</strong>
-      </div>
-      <div className="pull-request-merge-content">
-        <div className="pull-request-merge-state">
-          <div className="pull-request-merge-requirements">
-            {mergeState.checks.map((check) => {
-              const content = (
-                <span className="pull-request-merge-requirement-content">
-                  <MergeRequirementIcon status={check.status} />
-                  <span className="pull-request-merge-requirement-text">{check.label}</span>
-                </span>
-              );
-              return (
-                <span
-                  className="pull-request-merge-requirement"
-                  data-status={check.status}
-                  key={`${check.label}:${check.status}`}
-                  title={mergeCheckTitle(check)}
-                >
-                  {check.url ? (
-                    <a href={check.url} rel="noreferrer" target="_blank">
-                      {content}
-                    </a>
-                  ) : (
-                    content
-                  )}
-                </span>
-              );
-            })}
-          </div>
-        </div>
-        <div className="pull-request-merge-controls">
-          <div className="pull-request-merge-options">
-            <label className="pull-request-merge-option">
-              <input
-                checked={squash}
-                className="pull-request-merge-input"
-                disabled={disabled}
-                onChange={(event) =>
-                  setSelectedOptions({
-                    ...currentOptions,
-                    squash: event.currentTarget.checked,
-                  })
-                }
-                type="checkbox"
-              />
-              <span aria-hidden className="codiff-viewed-checkbox">
-                {squash ? <Check className="codiff-viewed-check" size={11} weight="bold" /> : null}
-              </span>
-              <span>Squash commits</span>
-            </label>
-            <label className="pull-request-merge-option">
-              <input
-                checked={removeSourceBranch}
-                className="pull-request-merge-input"
-                disabled={disabled || mergeState.forceRemoveSourceBranch}
-                onChange={(event) =>
-                  setSelectedOptions({
-                    ...currentOptions,
-                    removeSourceBranch: event.currentTarget.checked,
-                  })
-                }
-                type="checkbox"
-              />
-              <span aria-hidden className="codiff-viewed-checkbox">
-                {removeSourceBranch ? (
-                  <Check className="codiff-viewed-check" size={11} weight="bold" />
-                ) : null}
-              </span>
-              <span>Delete source branch</span>
-            </label>
-          </div>
-          <div className="pull-request-merge-actions">
-            {mergeState.autoMergeEnabled ? (
-              <Button
-                action={cancelAutoMerge}
-                className="pull-request-merge-button cancel"
-                disabled={cancelDisabled}
-                pendingPlaceholder={pendingLabel}
-                title={
-                  mergeState.canCancelAutoMerge ? 'Cancel GitLab auto-merge' : mergeState.reason
-                }
-                type="button"
-              >
-                {isPending ? pendingLabel : 'Cancel Auto-Merge'}
-              </Button>
-            ) : (
-              <Button
-                action={submitMerge}
-                className="pull-request-merge-button primary"
-                disabled={primaryActionDisabled}
-                pendingPlaceholder={pendingLabel}
-                title={primaryTitle}
-                type="button"
-              >
-                {isPending ? pendingLabel : primaryLabel}
-              </Button>
-            )}
-          </div>
-        </div>
-      </div>
-    </section>
   );
 }

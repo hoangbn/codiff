@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { Avatar } from '@nkzw/design';
+import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react';
 import { getShortRef, getSourceKey } from '../../lib/source.ts';
 import type { HistoryEntry, ReviewSource } from '../../types.ts';
-import { Avatar } from './Avatar.tsx';
 
 const shortDate = (timestamp: number) => {
   const seconds = Math.floor((Date.now() - timestamp) / 1000);
@@ -33,6 +33,7 @@ export function HistorySidebar({
   error,
   hasMore,
   historySource,
+  listRef: externalListRef,
   loading,
   onLoadMore,
   onSelectSource,
@@ -46,6 +47,7 @@ export function HistorySidebar({
   error?: string | null;
   hasMore: boolean;
   historySource: ReviewSource | null;
+  listRef?: RefObject<HTMLDivElement | null>;
   loading: boolean;
   onLoadMore: () => void;
   onSelectSource: (source: ReviewSource) => void;
@@ -57,7 +59,8 @@ export function HistorySidebar({
 }) {
   const currentSourceKey = getSourceKey(currentSource);
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const listRef = useRef<HTMLDivElement>(null);
+  const fallbackListRef = useRef<HTMLDivElement>(null);
+  const listRef = externalListRef ?? fallbackListRef;
   const pageKey = JSON.stringify([currentSourceKey, entries.map(({ ref, scope }) => [ref, scope])]);
   const requestedPage = useRef<string | null>(null);
   const rows = useMemo(() => {
@@ -235,7 +238,7 @@ export function HistorySidebar({
       requestedPage.current = pageKey;
       onLoadMore();
     }
-  }, [hasMore, loading, normalizedQuery, onLoadMore, pageKey]);
+  }, [hasMore, listRef, loading, normalizedQuery, onLoadMore, pageKey]);
 
   useEffect(() => {
     // A failed page leaves the commit identities unchanged. Retry only on user scroll or
@@ -295,7 +298,7 @@ export function HistorySidebar({
             {hasMetadata ? (
               <span className="history-entry-meta">
                 <span className="history-entry-author">
-                  <Avatar name={row.author || '?'} size="small" url={row.gravatarUrl} />
+                  <Avatar decorative name={row.author || '?'} size="small" url={row.gravatarUrl} />
                   <span>{row.author}</span>
                 </span>
                 <span>{shortDate(row.committedAt || 0)}</span>

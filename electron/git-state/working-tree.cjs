@@ -2,6 +2,7 @@
 
 const { readRepositoryChangeSignature } = require('../repository-watcher.cjs');
 const {
+  BINARY_DIFF_MARKER,
   createSection,
   createSummary,
   fileSort,
@@ -11,6 +12,7 @@ const {
   getGravatarHash,
   getWhitespaceDiffArgs,
   git,
+  gitPatch,
   MAX_UNTRACKED_INITIAL_ITEMS,
   parseStatus,
   readFileStat,
@@ -31,7 +33,15 @@ const {
  * @typedef {'staged' | 'unstaged'} WorkingTreeSectionKind
  */
 
-const diffGitHeaderPattern = /^diff --git (.+)$/;
+const gitPathEscapes = new Map([
+  ['a', '\u0007'],
+  ['b', '\b'],
+  ['f', '\f'],
+  ['n', '\n'],
+  ['r', '\r'],
+  ['t', '\t'],
+  ['v', '\v'],
+]);
 
 /** @param {string} value */
 const unquoteGitPath = (value) => {
@@ -39,70 +49,43 @@ const unquoteGitPath = (value) => {
     return value;
   }
 
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value.slice(1, value.endsWith('"') ? -1 : undefined);
-  }
+  // Git quotes UTF-8 bytes individually. Decode adjacent octal escapes together
+  // and consume escaped backslashes before interpreting any following digits.
+  return value.slice(1, -1).replace(/(?:\\[0-3][0-7]{2})+|\\(.)/g, (escape, character) => {
+    if (character) {
+      return gitPathEscapes.get(character) ?? character;
+    }
+
+    const bytes = escape
+      .split('\\')
+      .slice(1)
+      .map((octal) => Number.parseInt(octal, 8));
+    return Buffer.from(bytes).toString('utf8');
+  });
 };
 
-/** @param {string} line */
-const splitDiffGitHeader = (line) => {
-  const match = line.match(diffGitHeaderPattern);
-  if (!match) {
-    return null;
-  }
-
-  const paths = [];
-  let index = 0;
-  const value = match[1];
-  while (index < value.length && paths.length < 2) {
-    while (value[index] === ' ') {
-      index += 1;
-    }
-
-    if (value[index] === '"') {
-      let end = index + 1;
-      let escaped = false;
-      while (end < value.length) {
-        const char = value[end];
-        if (char === '"' && !escaped) {
-          end += 1;
-          break;
-        }
-        escaped = char === '\\' && !escaped;
-        if (char !== '\\') {
-          escaped = false;
-        }
-        end += 1;
-      }
-      paths.push(unquoteGitPath(value.slice(index, end)));
-      index = end;
-      continue;
-    }
-
-    const end = value.indexOf(' ', index);
-    if (end === -1) {
-      paths.push(value.slice(index));
-      break;
-    }
-
-    paths.push(value.slice(index, end));
-    index = end + 1;
-  }
-
-  return paths.length === 2 ? paths : null;
+/**
+ * Git does not quote spaces, so `diff --git a/x b/x` cannot be split on them.
+ * Renames and copies name both paths on their own lines. Otherwise both sides
+ * name the same path, so the separator is the middle of the header.
+ *
+ * @param {string} patch
+ */
+const getPatchPath = (patch) => {
+  const [metadata] = patch.split('\n@@', 1);
+  const paths = metadata.split('\n', 1)[0].slice('diff --git '.length);
+  const moved = metadata.match(/\n(?:rename|copy) to ([^\n]+)/);
+  return moved
+    ? unquoteGitPath(moved[1])
+    : unquoteGitPath(paths.slice((paths.length + 1) / 2)).slice('b/'.length);
 };
-
-/** @param {string} path */
-const stripGitDiffPrefix = (path) =>
-  path.startsWith('a/') || path.startsWith('b/') ? path.slice(2) : path;
 
 /** @param {string} rawPatch @returns {Map<string, {binary: boolean; patch: string}>} */
 const splitPatchByPath = (rawPatch) => {
   const patches = new Map();
   const starts = [];
-  const pattern = /^diff --git .+$/gm;
+  // The `m` flag would also match after a carriage return inside a changed line.
+  const pattern = /(?<=^|\n)diff --git /g;
   let match;
 
   while ((match = pattern.exec(rawPatch))) {
@@ -113,18 +96,34 @@ const splitPatchByPath = (rawPatch) => {
     const start = starts[index];
     const end = starts[index + 1] ?? rawPatch.length;
     const patch = rawPatch.slice(start, end);
-    const header = patch.slice(0, patch.indexOf('\n') === -1 ? patch.length : patch.indexOf('\n'));
-    const paths = splitDiffGitHeader(header);
-    const path = paths ? stripGitDiffPrefix(paths[1]) : null;
+    const path = getPatchPath(patch);
     if (path) {
-      patches.set(path, {
-        binary: /Binary files .* differ/.test(patch),
-        patch,
-      });
+      patches.set(path, { binary: BINARY_DIFF_MARKER.test(patch), patch });
     }
   }
 
   return patches;
+};
+
+/**
+ * Group a diff by file. A type change is one file with two patches: a deletion and an addition.
+ * @param {string} rawPatch
+ * @returns {Map<string, {oldPath?: string; patch: string}>}
+ */
+const splitFilePatches = (rawPatch) => {
+  const files = new Map();
+  for (const patch of rawPatch.split(/(?<=^|\n)(?=diff --git )/)) {
+    if (!patch.startsWith('diff --git ')) {
+      continue;
+    }
+    const path = getPatchPath(patch);
+    const oldPath = patch.split('\n@@', 1)[0].match(/\n(?:rename|copy) from ([^\n]+)/)?.[1];
+    files.set(path, {
+      ...(oldPath ? { oldPath: unquoteGitPath(oldPath) } : {}),
+      patch: (files.get(path)?.patch ?? '') + patch,
+    });
+  }
+  return files;
 };
 
 /**
@@ -135,11 +134,21 @@ const splitPatchByPath = (rawPatch) => {
  */
 const readPatchMap = async (repoRoot, kind, options = {}) => {
   const whitespaceArgs = getWhitespaceDiffArgs(options);
-  const args =
-    kind === 'staged'
-      ? ['diff', '--cached', '--patch', '--no-ext-diff', ...whitespaceArgs]
-      : ['diff', '--patch', '--no-ext-diff', ...whitespaceArgs];
-  return splitPatchByPath(await git(repoRoot, args));
+  const args = [
+    'diff',
+    ...(kind === 'staged' ? ['--cached'] : []),
+    '--patch',
+    '--no-ext-diff',
+    // Leave out unmerged paths, because Git lists them without a patch.
+    '--diff-filter=u',
+    // Override `diff.submodule`, because its other formats are not patches of the submodule path.
+    '--submodule=short',
+    // Override prefix settings such as `diff.noprefix`, so paths are parsed reliably.
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    ...whitespaceArgs,
+  ];
+  return splitPatchByPath(await gitPatch(repoRoot, args));
 };
 
 /** @param {string} repoRoot @returns {Promise<Array<StatusItem>>} */
@@ -184,7 +193,6 @@ const listUntrackedItems = async (repoRoot) => {
       summary: createSummary(`${omitted} untracked files are not shown.`, {
         canLoad: false,
         fileCount: omitted,
-        loadState: 'directory',
       }),
       unstaged: true,
       untracked: true,
@@ -219,60 +227,67 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
   const repoRoot = (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const shouldUsePatchOnly = options.eagerContents === false;
   const [trackedStatus, untrackedItems, stagedPatches, unstagedPatches] = await Promise.all([
-    git(repoRoot, ['status', '--porcelain=v1', '-z', '-uno']),
+    git(repoRoot, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno']),
     listUntrackedItems(repoRoot),
     shouldUsePatchOnly ? readPatchMap(repoRoot, 'staged', options) : new Map(),
     shouldUsePatchOnly ? readPatchMap(repoRoot, 'unstaged', options) : new Map(),
   ]);
   const status = [...parseStatus(trackedStatus), ...untrackedItems].sort(fileSort);
   /** @type {Array<ChangedFile>} */
-  const files = [];
+  const files = new Array(status.length);
+  // Untracked files need separate stat and read calls. Bound concurrency for
+  // large working trees and retain Git order even when reads finish out of order.
+  let cursor = 0;
+  async function readFiles() {
+    while (cursor < status.length) {
+      const index = cursor++;
+      const item = status[index];
+      /** @type {Array<DiffSection>} */
+      const sections = [];
 
-  for (const item of status) {
-    /** @type {Array<DiffSection>} */
-    const sections = [];
+      if (item.staged) {
+        sections.push(
+          await createSection(repoRoot, item, 'staged', {
+            patch: stagedPatches.get(item.path),
+            patchOnly: shouldUsePatchOnly,
+            showWhitespace: options.showWhitespace,
+          }),
+        );
+      }
 
-    if (item.staged) {
-      sections.push(
-        await createSection(repoRoot, item, 'staged', {
-          patch: stagedPatches.get(item.path),
-          patchOnly: shouldUsePatchOnly,
-          showWhitespace: options.showWhitespace,
-        }),
+      if (item.unstaged) {
+        sections.push(
+          await createSection(repoRoot, item, 'unstaged', {
+            patch: item.status === 'conflicted' ? undefined : unstagedPatches.get(item.path),
+            patchOnly: shouldUsePatchOnly,
+            showWhitespace: options.showWhitespace,
+          }),
+        );
+      }
+
+      const fingerprint = getFingerprint(
+        `${item.status}\n${item.oldPath || ''}\n${sections
+          .map(
+            (section) =>
+              `${section.loadState || 'ready'}\n${section.binary ? 'binary' : 'text'}\n${
+                section.patch
+              }\n${section.summary?.reason || ''}\n${section.summary?.fingerprint || ''}\n${
+                section.oldFile?.contents || ''
+              }\n${section.newFile?.contents || ''}`,
+          )
+          .join('\n')}`,
       );
+
+      files[index] = {
+        fingerprint,
+        oldPath: item.oldPath,
+        path: item.path,
+        sections,
+        status: item.status,
+      };
     }
-
-    if (item.unstaged) {
-      sections.push(
-        await createSection(repoRoot, item, 'unstaged', {
-          patch: item.status === 'conflicted' ? undefined : unstagedPatches.get(item.path),
-          patchOnly: shouldUsePatchOnly,
-          showWhitespace: options.showWhitespace,
-        }),
-      );
-    }
-
-    const fingerprint = getFingerprint(
-      `${item.status}\n${item.oldPath || ''}\n${sections
-        .map(
-          (section) =>
-            `${section.loadState || 'ready'}\n${section.binary ? 'binary' : 'text'}\n${
-              section.patch
-            }\n${section.summary?.reason || ''}\n${section.summary?.fingerprint || ''}\n${
-              section.oldFile?.contents || ''
-            }\n${section.newFile?.contents || ''}`,
-        )
-        .join('\n')}`,
-    );
-
-    files.push({
-      fingerprint,
-      oldPath: item.oldPath,
-      path: item.path,
-      sections,
-      status: item.status,
-    });
   }
+  await Promise.all(Array.from({ length: Math.min(4, status.length) }, readFiles));
 
   return {
     files,
@@ -285,12 +300,22 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
   };
 };
 
+// A search or a viewport full of images can request several paths at once.
+// Share only the running Git command. The next read sees fresh index state.
+/** @type {Map<string, Promise<Map<string, StatusItem>>>} */
+const pendingStatus = new Map();
 /** @param {string} repoRoot @param {string} path @param {NodeJS.ProcessEnv} [env] @returns {Promise<StatusItem>} */
 const getStatusItemForPath = async (repoRoot, path, env) => {
-  const trackedStatus = parseStatus(
-    await git(repoRoot, ['status', '--porcelain=v1', '-z', '-uno'], { env }),
-  );
-  const trackedItem = trackedStatus.find((item) => item.path === path);
+  let pending = pendingStatus.get(repoRoot);
+  if (!pending) {
+    pending = git(repoRoot, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uno'], {
+      env,
+    })
+      .then((raw) => new Map(parseStatus(raw).map((item) => [item.path, item])))
+      .finally(() => pendingStatus.delete(repoRoot));
+    pendingStatus.set(repoRoot, pending);
+  }
+  const trackedItem = (await pending).get(path);
   if (trackedItem) {
     return trackedItem;
   }
@@ -405,4 +430,5 @@ module.exports = {
   readGitIdentity,
   readRepositoryChangeSignature,
   readWorkingTreeState,
+  splitFilePatches,
 };

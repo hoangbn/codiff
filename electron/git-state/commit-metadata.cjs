@@ -100,14 +100,11 @@ const parseTrailers = (raw) =>
  */
 const readCommitMessageParts = async (repoRoot, subject, body) => {
   const message = `${subject}\n\n${body}`;
-  const [rawTrailerBlock, parsedTrailerBlock] = await Promise.all([
-    gitBufferWithInput(
-      repoRoot,
-      ['interpret-trailers', '--only-trailers', '--only-input'],
-      message,
-    ),
-    gitBufferWithInput(repoRoot, ['interpret-trailers', '--parse'], message),
-  ]);
+  const rawTrailerBlock = await gitBufferWithInput(
+    repoRoot,
+    ['interpret-trailers', '--only-trailers', '--only-input'],
+    message,
+  );
   const trailerBlock = rawTrailerBlock.toString('utf8').trimEnd();
   const trimmedBody = body.trimEnd();
 
@@ -116,7 +113,8 @@ const readCommitMessageParts = async (repoRoot, subject, body) => {
       trailerBlock && trimmedBody.endsWith(trailerBlock)
         ? trimmedBody.slice(0, -trailerBlock.length).trimEnd()
         : body,
-    trailers: parseTrailers(parsedTrailerBlock.toString('utf8')),
+    // Join continuation lines, as `git interpret-trailers --parse` does.
+    trailers: parseTrailers(trailerBlock.replaceAll(/\n[ \t]+/g, ' ')),
   };
 };
 

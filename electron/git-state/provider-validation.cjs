@@ -1,17 +1,21 @@
 // @ts-check
 
 const { z } = require('zod');
-const { validateProviderPath } = require('./common.cjs');
+const { validateRepositoryPath } = require('./common.cjs');
 
-const shaSchema = z.string().regex(/^(?:[a-f\d]{40}|[a-f\d]{64})$/i);
+// Revisions are passed to Git, so one must never read as an option.
+const shaSchema = z.string().regex(/^[^-\s]\S*$/);
+const commitIdPattern = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const commitIdSchema = z.string().regex(commitIdPattern, 'Expected a commit ID.');
 const pathSchema = z.string().refine((path) => {
   try {
-    return validateProviderPath(path) === path;
+    return validateRepositoryPath(path) === path;
   } catch {
     return false;
   }
 }, 'Invalid repository path.');
 const repositorySchema = z.object({
+  default_branch: z.string().optional(),
   full_name: z.string().optional(),
   name: z.string().optional(),
   owner: z.object({ login: z.string().optional() }).optional(),
@@ -25,8 +29,11 @@ const githubMetadataSchema = z.object({
   base: revisionSchema.optional(),
   body: z.string().nullable().optional(),
   body_html: z.string().nullable().optional(),
-  head: revisionSchema.extend({ sha: shaSchema }),
+  changed_files: z.number().optional(),
+  head: revisionSchema.optional(),
+  merged: z.boolean().optional(),
   node_id: z.string().optional(),
+  number: z.number().optional(),
   title: z.string().optional(),
   user: z
     .object({
@@ -65,29 +72,35 @@ const gitlabMetadataSchema = z.object({
     })
     .nullable()
     .optional(),
-  sha: shaSchema,
+  sha: shaSchema.optional(),
   target_branch: z.string().min(1).optional(),
   title: z.string().optional(),
   web_url: z.url().optional(),
 });
 const gitlabDiffsSchema = z.array(
   z.object({
-    deleted_file: z.boolean(),
+    deleted_file: z.boolean().optional(),
     diff: z.string(),
-    new_file: z.boolean(),
+    new_file: z.boolean().optional(),
     new_path: pathSchema,
     old_path: pathSchema,
-    renamed_file: z.boolean(),
+    renamed_file: z.boolean().optional(),
   }),
 );
+// A name such as `HEAD` can move, so only commit ids can pin a snapshot.
 const snapshotSchema = z.object({
-  baseSha: shaSchema.optional(),
-  headSha: shaSchema.optional(),
+  baseSha: commitIdSchema.optional(),
+  headSha: commitIdSchema.optional(),
 });
+
+/** @param {ReadonlyArray<string | undefined>} revisions */
+const areCommitIds = (revisions) =>
+  revisions.every((revision) => !revision || commitIdPattern.test(revision));
 
 /** @param {{baseSha?: string; headSha?: string}} requested @param {{baseSha?: string; headSha?: string}} current @param {string} provider */
 const assertProviderSnapshot = (requested, current, provider) => {
   const snapshot = snapshotSchema.parse(requested);
+  snapshotSchema.parse(current);
   if (
     (snapshot.headSha && snapshot.headSha !== current.headSha) ||
     (snapshot.baseSha && snapshot.baseSha !== current.baseSha)
@@ -97,6 +110,7 @@ const assertProviderSnapshot = (requested, current, provider) => {
 };
 
 module.exports = {
+  areCommitIds,
   assertProviderSnapshot,
   githubFilesSchema,
   githubMetadataSchema,

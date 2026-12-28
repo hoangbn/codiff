@@ -6,8 +6,9 @@ import { act, type KeyboardEventHandler } from 'react';
 import { expect, test, vi } from 'vite-plus/test';
 import { PullRequestReviewButtons } from '../app/components/Panels.tsx';
 import { renderReact, setInputValue, waitFor } from './helpers/react.tsx';
+import { createReviewDraftStore } from './helpers/review-drafts.ts';
 
-vi.mock('@nkzw/mdx-editor', async () => {
+vi.mock('../app/components/MarkdownEditor.tsx', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     MarkdownEditor: forwardRef(function MockMarkdownEditor(
@@ -43,6 +44,13 @@ vi.mock('@nkzw/mdx-editor', async () => {
   };
 });
 
+const reviewBodyEditor = async (container: HTMLElement) => {
+  const query = () =>
+    container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Add review comment"]');
+  await waitFor(() => expect(query()).not.toBeNull());
+  return query()!;
+};
+
 test('GitHub comment reviews require inline comments or a review body', async () => {
   const onSubmitReview = vi.fn(async () => {});
   await using view = await renderReact(
@@ -63,9 +71,7 @@ test('GitHub comment reviews require inline comments or a review body', async ()
   expect(submitComments?.disabled).toBe(true);
   expect(addReviewComment?.disabled).toBe(false);
   await act(async () => addReviewComment?.click());
-  const textarea = view.container.querySelector<HTMLTextAreaElement>(
-    'textarea[aria-label="Add review comment"]',
-  );
+  const textarea = await reviewBodyEditor(view.container);
   expect(textarea?.placeholder).toBe('Add a review comment…');
   await setInputValue(textarea!, 'Neutral review feedback.');
   const submitBody = view.container.querySelector<HTMLButtonElement>(
@@ -114,9 +120,7 @@ test('GitHub comment reviews preserve the review body after submission fails', a
   await act(async () =>
     view.container.querySelector<HTMLButtonElement>('[aria-label="Add review comment"]')?.click(),
   );
-  const textarea = view.container.querySelector<HTMLTextAreaElement>(
-    'textarea[aria-label="Add review comment"]',
-  );
+  const textarea = await reviewBodyEditor(view.container);
   await setInputValue(textarea!, 'Keep this draft.');
   await act(async () =>
     view.container
@@ -205,3 +209,93 @@ test('hides the mark ready action when it is unavailable', async () => {
 
   expect(view.container.querySelector('[aria-label="Mark merge request as ready"]')).toBeNull();
 });
+
+test('the review popover picks up a terminal summary and submits the saved version', async () => {
+  const previous = window.codiff;
+  const readReviewSummary = vi.fn(() => ({
+    body: 'From terminal',
+    id: 'summary:COMMENT',
+    reviewedHead: 'abc',
+  }));
+  const changeReviewDraft = vi.fn();
+  const onSubmitReview = vi.fn(async () => {});
+  window.codiff = { ...previous, changeReviewDraft, readReviewSummary };
+  try {
+    await using view = await renderReact(
+      <PullRequestReviewButtons
+        disabled={false}
+        draftScope="scope"
+        hasPendingComments={false}
+        onSubmitReview={onSubmitReview}
+        reviewedHead="abc"
+        showCommentReview
+      />,
+    );
+    await act(async () =>
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Add review comment"]')!.click(),
+    );
+    const editor = await reviewBodyEditor(view.container);
+    expect(editor.value).toBe('From terminal');
+    await setInputValue(editor, 'Edited in desktop');
+    const saved = { body: 'Edited in desktop', id: 'summary:COMMENT', reviewedHead: 'abc' };
+    expect(changeReviewDraft).toHaveBeenLastCalledWith('scope', saved.id, 'From terminal', saved);
+    await act(async () =>
+      view.container
+        .querySelector<HTMLButtonElement>('.review-submit-popover-submit.comment')!
+        .click(),
+    );
+    expect(onSubmitReview).toHaveBeenCalledWith('COMMENT', saved.body, saved);
+  } finally {
+    window.codiff = previous;
+  }
+});
+
+test.each([
+  ['COMMENT', 'Add review comment'],
+  ['APPROVE', 'Add approval comment'],
+  ['REQUEST_CHANGES', 'Add request changes comment'],
+])(
+  'the %s popover preserves edits through clear, retype and a genuine conflict',
+  async (event, label) => {
+    const previous = window.codiff;
+    using store = createReviewDraftStore();
+    window.codiff = { ...previous, ...store.bridge };
+    try {
+      const id = 'summary:' + event;
+      const onSubmitReview = vi.fn();
+      await using view = await renderReact(
+        <PullRequestReviewButtons
+          disabled={false}
+          draftScope="scope"
+          hasPendingComments={false}
+          onSubmitReview={onSubmitReview}
+          showCommentReview
+        />,
+      );
+      const button = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="' + label + '"]',
+      )!;
+      await act(async () => button.click());
+      const input = () => view.container.querySelector<HTMLTextAreaElement>('textarea')!;
+      await waitFor(() => expect(input()).toBeTruthy());
+      for (const text of ['Draft', '', 'New draft']) {
+        await setInputValue(input(), text);
+      }
+      expect(store.bridge.readReviewSummary('scope', id)?.body).toBe('New draft');
+      store.bridge.changeReviewDraft('scope', id, 'New draft', { body: 'Other window', id });
+      await setInputValue(input(), 'Local text');
+      expect(input().value).toBe('Local text');
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+        'changed in another review',
+      );
+      const submit = view.container.querySelector<HTMLButtonElement>(
+        '.review-submit-popover-submit',
+      )!;
+      expect(submit.disabled).toBe(true);
+      expect(store.bridge.readReviewSummary('scope', id)?.body).toBe('Other window');
+      expect(onSubmitReview).not.toHaveBeenCalled();
+    } finally {
+      window.codiff = previous;
+    }
+  },
+);

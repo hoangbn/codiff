@@ -1,9 +1,9 @@
-import type { MarkdownEditor as MarkdownEditorComponent } from '@nkzw/mdx-editor';
+import { CopyButton } from '@nkzw/design';
 import type { ComponentProps, ReactNode } from 'react';
 import { Suspense, useMemo } from 'react';
 import { renderInlineMarkdown } from '../../lib/markdown.tsx';
-import { CopyCodeButton } from './CopyCodeButton.tsx';
 import { MarkdownEditor } from './LazyMarkdownEditor.tsx';
+import type { MarkdownEditor as MarkdownEditorComponent } from './MarkdownEditor.tsx';
 
 type MarkdownEditorProps = ComponentProps<typeof MarkdownEditorComponent>;
 
@@ -202,7 +202,6 @@ const getOwnFencedCode = (parts: ReadonlyArray<MarkdownPart>) =>
     .join('\n\n');
 
 function MarkdownSegment({
-  additionalPlugins,
   ariaLabel,
   contentClassName,
   editorClassName,
@@ -210,7 +209,6 @@ function MarkdownSegment({
   prepareMarkdown,
   value,
 }: {
-  additionalPlugins?: MarkdownEditorProps['additionalPlugins'];
   ariaLabel: string;
   contentClassName?: string;
   editorClassName?: string;
@@ -226,10 +224,8 @@ function MarkdownSegment({
   return (
     <div className="codiff-safe-markdown-segment">
       <MarkdownEditor
-        additionalPlugins={additionalPlugins}
         ariaLabel={ariaLabel}
         className={`codiff-readonly-markdown-editor${editorClassName ? ` ${editorClassName}` : ''}`}
-        colorScheme="inherit"
         contentClassName={contentClassName}
         density="compact"
         onHeightChange={onHeightChange}
@@ -245,7 +241,6 @@ function MarkdownSegment({
 }
 
 function MarkdownParts({
-  additionalPlugins,
   ariaLabel,
   contentClassName,
   editorClassName,
@@ -253,7 +248,6 @@ function MarkdownParts({
   parts,
   prepareMarkdown,
 }: {
-  additionalPlugins?: MarkdownEditorProps['additionalPlugins'];
   ariaLabel: string;
   contentClassName?: string;
   editorClassName?: string;
@@ -265,7 +259,6 @@ function MarkdownParts({
     if (part.type === 'markdown') {
       return (
         <MarkdownSegment
-          additionalPlugins={additionalPlugins}
           ariaLabel={ariaLabel}
           contentClassName={contentClassName}
           editorClassName={editorClassName}
@@ -291,10 +284,20 @@ function MarkdownParts({
           <span className="codiff-markdown-details-summary-label">
             {renderInlineMarkdown(part.summary || 'Details')}
           </span>
-          {code ? <CopyCodeButton code={code} /> : null}
+          {code ? (
+            <CopyButton
+              className="codiff-copy-code-button"
+              copiedLabel="Code copied"
+              iconOnly
+              inline
+              text={code}
+              variant="quiet"
+            >
+              Copy code
+            </CopyButton>
+          ) : null}
         </summary>
         <MarkdownParts
-          additionalPlugins={additionalPlugins}
           ariaLabel={`${ariaLabel} details`}
           contentClassName={contentClassName}
           editorClassName={editorClassName}
@@ -308,7 +311,6 @@ function MarkdownParts({
 }
 
 export function ReadOnlyMarkdownView({
-  additionalPlugins,
   ariaLabel,
   className,
   contentClassName,
@@ -319,7 +321,6 @@ export function ReadOnlyMarkdownView({
   value,
   variant = 'plain',
 }: {
-  additionalPlugins?: MarkdownEditorProps['additionalPlugins'];
   ariaLabel: string;
   className: string;
   contentClassName?: string;
@@ -348,10 +349,8 @@ export function ReadOnlyMarkdownView({
       >
         <div className={className}>
           <MarkdownEditor
-            additionalPlugins={additionalPlugins}
             ariaLabel={ariaLabel}
             className={`codiff-readonly-markdown-editor ${className}`}
-            colorScheme="inherit"
             contentClassName={contentClassName}
             density={density}
             onHeightChange={onHeightChange}
@@ -375,7 +374,6 @@ export function ReadOnlyMarkdownView({
     >
       <div aria-label={ariaLabel} className={`${className} codiff-safe-markdown-view`}>
         <MarkdownParts
-          additionalPlugins={additionalPlugins}
           ariaLabel={ariaLabel}
           contentClassName={contentClassName}
           editorClassName={className}

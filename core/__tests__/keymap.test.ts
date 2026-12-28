@@ -5,7 +5,12 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { applyKeyboardLayout, resetKeyboardLayout } from '../config/keyboard-layout.ts';
 import type { NativeKeyboardLayout } from '../config/keyboard-layout.ts';
-import { matchesShortcut } from '../config/keymap.ts';
+import {
+  formatActiveModifiers,
+  formatShortcut,
+  matchesShortcut,
+  recordKeyCombo,
+} from '../config/keymap.ts';
 import type { CodiffKeymap } from '../config/types.ts';
 
 afterEach(() => {
@@ -963,7 +968,10 @@ function createTestContext({
     prevSearchMatch: 'Shift+Enter',
     shortcutsHelp: 'Shift+?',
     submitComment: 'Mod+Enter',
+    switchToInbox: 'Mod+1',
+    switchToReview: 'Mod+2',
     toggleSidebar: 'Mod+Shift+b',
+    toggleViewed: 'v',
     toggleWordWrap: 'Alt+z',
     ...overrides,
   } satisfies CodiffKeymap;
@@ -1156,8 +1164,8 @@ function layoutFromRows(
 
   rows.forEach(([plain, shifted], index) => {
     const codes = keyRows[index];
-    const shiftedCharacters = [...shifted];
-    [...plain].forEach((character, position) => {
+    const shiftedCharacters = Array.from(shifted);
+    Array.from(plain).forEach((character, position) => {
       layout[codes[position]] = {
         value: character,
         withShift: shiftedCharacters[position] ?? '',
@@ -1185,3 +1193,57 @@ function keydown({
 }) {
   return new KeyboardEvent('keydown', { altKey, code, ctrlKey, key, metaKey, shiftKey });
 }
+
+test('recordKeyCombo records platform Mod chords and named keys', () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+  expect(recordKeyCombo(keydown({ code: 'KeyK', key: 'k', metaKey: true }))).toBe('Mod+k');
+  expect(
+    recordKeyCombo(keydown({ altKey: true, code: 'Enter', key: 'Enter', metaKey: true })),
+  ).toBe('Mod+Alt+Enter');
+  expect(recordKeyCombo(keydown({ code: 'Escape', key: 'Escape' }))).toBe('Escape');
+  expect(recordKeyCombo(keydown({ code: 'Space', key: ' ', metaKey: true }))).toBe('Mod+Space');
+  expect(recordKeyCombo(keydown({ code: 'Equal', key: '+', metaKey: true, shiftKey: true }))).toBe(
+    'Mod+Shift+Plus',
+  );
+  expect(recordKeyCombo(keydown({ code: 'MetaLeft', key: 'Meta', metaKey: true }))).toBeNull();
+  expect(
+    formatActiveModifiers(
+      keydown({ code: 'ShiftLeft', key: 'Shift', metaKey: true, shiftKey: true }),
+    ),
+  ).toBe('Mod+Shift');
+
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+  expect(recordKeyCombo(keydown({ code: 'KeyK', ctrlKey: true, key: 'k' }))).toBe('Mod+k');
+});
+
+test('recordKeyCombo recovers macOS Option-composed characters from the keyboard layout', () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+  expect(recordKeyCombo(keydown({ altKey: true, code: 'KeyZ', key: 'Ω' }))).toBe('Alt+z');
+
+  applyKeyboardLayout(germanLayout);
+  expect(recordKeyCombo(keydown({ altKey: true, code: 'KeyY', key: 'Ω' }))).toBe('Alt+z');
+});
+
+test('recorded separators match the key that produced them across layouts', () => {
+  for (const [layout, code, key, shiftKey, expected] of [
+    [usLayout, 'Equal', '+', true, 'Shift+Plus'],
+    [germanLayout, 'BracketRight', '+', false, 'Plus'],
+    [usLayout, 'NumpadAdd', '+', false, 'Plus'],
+    [germanLayout, 'NumpadAdd', '+', true, 'Shift+Plus'],
+    [usLayout, 'Comma', ',', false, 'Comma'],
+  ] as const) {
+    applyKeyboardLayout(layout);
+    const event = keydown({ code, key, shiftKey });
+    const recorded = recordKeyCombo(event);
+    expect(recorded).toBe(expected);
+    const { keymap } = createTestContext({ nextHunk: ['j', recorded!] });
+    expect(matchesShortcut(event, keymap, 'nextHunk')).toBe(true);
+    expect(matchesShortcut(keydown({ code: 'Equal', key: '=' }), keymap, 'nextHunk')).toBe(false);
+  }
+});
+
+test('compact shortcut labels retain literal plus keys', () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+  expect(formatShortcut('Mod+Shift+Plus', '')).toBe('⌘⇧+');
+  expect(formatShortcut('Comma', '')).toBe(',');
+});

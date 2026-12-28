@@ -3,93 +3,96 @@
  */
 
 import { act } from 'react';
-import { beforeEach, expect, test, vi } from 'vite-plus/test';
+import { expect, test } from 'vite-plus/test';
 import { DiffSummaryFooter } from '../app/components/DiffSummaryFooter.tsx';
 import { createChangedFile } from './helpers/fixtures.ts';
 import { renderReact } from './helpers/react.tsx';
 
-beforeEach(() => localStorage.clear());
-
 const files = [
-  createChangedFile('src/app.ts'),
-  createChangedFile('tests/app.ts'),
+  createChangedFile('src/app.ts', {
+    patch: 'diff --git a/src/app.ts b/src/app.ts\n@@ -1,2 +1 @@\n-one\n-two\n+new\n',
+  }),
+  createChangedFile('tests/app.ts', {
+    patch: 'diff --git a/tests/app.ts b/tests/app.ts\n@@ -1 +1,3 @@\n-old\n+one\n+two\n+three\n',
+  }),
   createChangedFile('README.md'),
 ];
 
-test('shows three categories by default and remembers collapse across mounts', async () => {
-  {
-    await using app = await renderReact(<DiffSummaryFooter files={files} showWhitespace={false} />);
-    expect([...app.container.querySelectorAll('dt')].map((cell) => cell.textContent)).toEqual([
-      'Prod',
-      'Tests',
-      'Other',
-    ]);
-    expect(app.container.querySelector('.sidebar-total-line-count')?.textContent).toBe('+3-3');
-    const toggle = app.container.querySelector<HTMLButtonElement>('.sidebar-total-summary')!;
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle.querySelector('.summary-chevron.expanded')).not.toBeNull();
-    await act(async () => toggle.click());
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(app.container.querySelector('.sidebar-summary-breakdown')).toBeNull();
-    expect(toggle.querySelector('.summary-chevron.expanded')).toBeNull();
-    expect(app.container.querySelector('.sidebar-total-line-count')?.textContent).toBe('+3-3');
-  }
-  await using app = await renderReact(<DiffSummaryFooter files={files} showWhitespace={false} />);
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBeNull();
-  await act(async () =>
-    app.container.querySelector<HTMLButtonElement>('.sidebar-total-summary')!.click(),
+test('shows changed and net lines with a production breakdown above the commit action', async () => {
+  await using app = await renderReact(
+    <DiffSummaryFooter files={files} showWhitespace={false}>
+      <button type="button">Commit</button>
+    </DiffSummaryFooter>,
   );
-  expect(app.container.querySelectorAll('.sidebar-summary-breakdown > div')).toHaveLength(3);
+  const summary = app.container.querySelector('.change-size')!;
+  expect([...summary.querySelectorAll('.change-matrix > *')].map((n) => n.textContent)).toEqual([
+    'Lines',
+    'Changed',
+    'Net',
+    'Total',
+    '9',
+    '+1',
+    'Prod',
+    '3',
+    '−1',
+  ]);
+  await act(async () => (summary as HTMLElement).focus());
+  // Base UI keeps the popup mounted during the exit transition.
+  const openTooltip = '[role="tooltip"][data-open]';
+  const tooltip = document.querySelector(openTooltip)!;
+  expect(tooltip.querySelector('.change-scale')).toBeNull();
+  expect([...tooltip.querySelectorAll('code')].map((n) => n.textContent)).toEqual(['src/app.ts']);
+  expect([...tooltip.querySelectorAll('b')].map((n) => n.textContent)).toEqual([
+    '9',
+    '+5',
+    '−4',
+    '+1',
+    '3',
+    '+1',
+    '−2',
+    '−1',
+    '3',
+  ]);
+  await act(async () => {
+    summary.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+  });
+  expect(document.querySelector(openTooltip)).toBeNull();
+  expect(summary.querySelector('.codiff-line-count-added')?.textContent).toBe('+1');
+  expect(summary.querySelector('.codiff-line-count-deleted')?.textContent).toBe('−1');
+  expect(app.container.querySelector('button')?.textContent).toBe('Commit');
 });
 
-test('keeps the expanded breakdown mounted while switching sources and clears stale counts', async () => {
-  await using app = await renderReact(<DiffSummaryFooter files={files} showWhitespace={false} />);
-  const breakdown = app.container.querySelector('.sidebar-summary-breakdown');
-  await app.rerender(<DiffSummaryFooter files={files} loading showWhitespace={false} />);
+const rewrite = (path: string, lines: number) =>
+  createChangedFile(path, {
+    patch: `diff --git a/${path} b/${path}\n@@ -1,${lines} +1,${lines} @@\n${'-old\n'.repeat(lines)}${'+new\n'.repeat(lines)}`,
+  });
+
+test('scales only changed production lines, even when the net change is zero', async () => {
+  await using app = await renderReact(
+    <DiffSummaryFooter
+      files={[rewrite('src/app.ts', 5), rewrite('tests/app.ts', 45)]}
+      showWhitespace={false}
+    />,
+  );
+  const scales = app.container.querySelectorAll('.change-scale');
+  expect(scales).toHaveLength(1);
+  expect(scales[0].parentElement?.textContent).toBe('Prod');
+  expect(scales[0].children).toHaveLength(6);
+  expect(scales[0].querySelectorAll('[data-active="true"]')).toHaveLength(2);
+});
+
+test('distinguishes unloaded counts from a zero net change', async () => {
+  await using app = await renderReact(
+    <DiffSummaryFooter files={files} loading showWhitespace={false} />,
+  );
+  const counts = () =>
+    [...app.container.querySelectorAll('.change-size b')].map((n) => n.textContent);
   expect(app.container.querySelector('[aria-busy="true"]')).not.toBeNull();
-  expect(app.container.querySelector('.sidebar-total-line-count')).toBeNull();
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBe(breakdown);
-  expect(app.container.querySelector('.sidebar-total-summary')?.getAttribute('aria-expanded')).toBe(
-    'true',
-  );
-  expect(
-    [...app.container.querySelectorAll('.sidebar-summary-breakdown > div')].map(
-      (row) => row.textContent,
-    ),
-  ).toEqual(['Prod——', 'Tests——', 'Other——']);
-  expect(app.container.querySelector('.sidebar-total-summary')?.textContent).toBe('Total:—');
+  expect(app.container.querySelector('.change-scale')).toBeNull();
+  expect(counts()).toEqual(['—', '—', '—', '—']);
   await app.rerender(<DiffSummaryFooter files={[]} showWhitespace={false} />);
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBe(breakdown);
-  expect(app.container.querySelector<HTMLButtonElement>('.sidebar-total-summary')?.disabled).toBe(
-    false,
-  );
-  await app.rerender(<DiffSummaryFooter files={[files[0]]} showWhitespace={false} />);
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBe(breakdown);
-  expect(app.container.querySelector('.sidebar-total-line-count')?.textContent).toBe('+1-1');
-  await act(async () =>
-    app.container.querySelector<HTMLButtonElement>('.sidebar-total-summary')!.click(),
-  );
-  await app.rerender(<DiffSummaryFooter files={files} loading showWhitespace={false} />);
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBeNull();
-  await app.rerender(<DiffSummaryFooter files={files} showWhitespace={false} />);
-  expect(app.container.querySelector('.sidebar-summary-breakdown')).toBeNull();
-});
-
-test('collapse still works if browser storage is unavailable', async () => {
-  const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
-    throw new Error('Storage unavailable');
-  });
-  const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
-    throw new Error('Storage unavailable');
-  });
-  try {
-    await using app = await renderReact(<DiffSummaryFooter files={files} showWhitespace={false} />);
-    await act(async () =>
-      app.container.querySelector<HTMLButtonElement>('.sidebar-total-summary')!.click(),
-    );
-    expect(app.container.querySelector('.sidebar-summary-breakdown')).toBeNull();
-  } finally {
-    getItem.mockRestore();
-    setItem.mockRestore();
-  }
+  expect(counts()).toEqual(['—', '—', '—', '—']);
+  await app.rerender(<DiffSummaryFooter files={[files[2]]} showWhitespace={false} />);
+  expect(counts()).toEqual(['2', '0', '0', '0']);
+  expect(app.container.querySelectorAll('.change-scale [data-active="false"]')).toHaveLength(6);
 });

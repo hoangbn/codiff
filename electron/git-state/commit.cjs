@@ -1,6 +1,6 @@
 // @ts-check
 
-const { getCommitRevision } = require('../git-revision.cjs');
+const { getCommitRevision } = require('../../bin/git-revision.cjs');
 const {
   createSection,
   fileSort,
@@ -123,10 +123,16 @@ const resolveRangeEndpoint = async (repoRoot, ref) => {
 /**
  * Resolve a `base...head` (symmetric -> merge-base) or `base..head` range to the
  * concrete (oldRef, newRef) pair the commit helpers diff against.
- * @param {string} repoRoot @param {string} base @param {string} head @param {boolean} symmetric
+ * @param {string} repoRoot @param {RangeSource} source
  * @returns {Promise<{ newRef: string; oldRef: string }>}
  */
-const resolveRangeRefs = async (repoRoot, base, head, symmetric) => {
+const resolveRangeRefs = async (repoRoot, { base, head, symmetric, resolved }) => {
+  if (
+    resolved &&
+    [resolved.oldRef, resolved.newRef].every((ref) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref))
+  ) {
+    return resolved;
+  }
   const newRef = await resolveRangeEndpoint(repoRoot, head);
   const oldRef = symmetric
     ? (
@@ -277,16 +283,10 @@ const resolveComparisonSource = async (repoRoot, source) => {
   }
 
   if (source.type === 'range') {
-    const { newRef, oldRef } = await resolveRangeRefs(
-      repoRoot,
-      source.base,
-      source.head,
-      source.symmetric,
-    );
+    const resolved = await resolveRangeRefs(repoRoot, source);
     return {
-      newRef,
-      oldRef,
-      source,
+      ...resolved,
+      source: { ...source, resolved },
       sourceLabel: 'range',
     };
   }
@@ -470,81 +470,9 @@ const readCommitSectionContent = (launchPath, ref, requestedPath, options = {}) 
 const readCommitImageContent = (launchPath, ref, requestedPath) =>
   readComparisonSourceImageContent(launchPath, { ref, type: 'commit' }, requestedPath);
 
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric
- * @param {{showWhitespace?: boolean}} [options]
- * @returns {Promise<RepositoryState>}
- */
-const readRangeState = (launchPath, base, head, symmetric, options = {}) =>
-  readComparisonSourceState(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    options,
-  );
-
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric @param {string} requestedPath @param {{encoding?: BufferEncoding, force?: boolean; showWhitespace?: boolean}} [options]
- */
-const readRangeSectionContent = (launchPath, base, head, symmetric, requestedPath, options = {}) =>
-  readComparisonSourceSectionContent(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    requestedPath,
-    options,
-  );
-
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric @param {string} requestedPath
- * @returns {Promise<DiffImageContentResult>}
- */
-const readRangeImageContent = (launchPath, base, head, symmetric, requestedPath) =>
-  readComparisonSourceImageContent(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    requestedPath,
-  );
-
 /** @param {string} launchPath @param {string | BranchSource | BranchDiffSource} input @param {{showWhitespace?: boolean}} [options] @returns {Promise<RepositoryState>} */
 const readBranchState = (launchPath, input, options = {}) =>
   readComparisonSourceState(launchPath, normalizeBranchSourceInput(input), options);
-
-/**
- * @param {string} launchPath
- * @param {string | BranchSource | BranchDiffSource} input
- * @param {string} requestedPath
- * @param {{force?: boolean; showWhitespace?: boolean}} [options]
- */
-const readBranchSectionContent = (launchPath, input, requestedPath, options = {}) =>
-  readComparisonSourceSectionContent(
-    launchPath,
-    normalizeBranchSourceInput(input),
-    requestedPath,
-    options,
-  );
-
-/**
- * @param {string} launchPath
- * @param {string | BranchSource | BranchDiffSource} input
- * @param {string} requestedPath
- * @returns {Promise<DiffImageContentResult>}
- */
-const readBranchImageContent = (launchPath, input, requestedPath) =>
-  readComparisonSourceImageContent(launchPath, normalizeBranchSourceInput(input), requestedPath);
 
 /**
  * Reduce a `branch-working-tree` input (which may or may not already carry a
@@ -590,30 +518,72 @@ const resolveBranchWorkingTreeComparison = async (launchPath, input) => {
 const getCombinedSectionRef = (oldRef) => `combined:${oldRef}`;
 
 /**
+ * List changed files with what decides the patch Git prints for each one: its
+ * new contents, and whether Git calls the change a rename or a type change.
+ *
+ * @param {string} repoRoot
+ * @param {string} oldRef
+ * @param {string} newRef
+ * @param {NodeJS.ProcessEnv} env
+ */
+const readCombinedChanges = async (repoRoot, oldRef, newRef, env) => {
+  const parts = (
+    await git(repoRoot, ['diff', '--raw', '--no-abbrev', '-z', '-M', oldRef, newRef], { env })
+  ).split('\0');
+  /** @type {Array<{identity: string; item: Pick<StatusItem, 'oldPath' | 'path' | 'status'>}>} */
+  const changes = [];
+  for (let index = 0; parts[index];) {
+    const [, , , object, code] = parts[index++].split(' ');
+    const status = normalizeStatus(code[0]);
+    const oldPath = status === 'renamed' ? parts[index++] : undefined;
+    const path = parts[index++];
+    changes.push({
+      identity: [
+        status === 'deleted' ? 'deleted' : object,
+        ...(oldPath ? ['renamed', oldPath] : code[0] === 'T' ? ['type-changed'] : []),
+      ].join(':'),
+      item: { ...(oldPath ? { oldPath } : {}), path, status },
+    });
+  }
+  return changes;
+};
+
+/**
  * The snapshot stages conflicted paths as their working contents, so restore
  * the real `conflicted` status and keep unresolved paths visible even when
  * their working contents already match the base.
  * @param {string} repoRoot
  * @param {import('./branch-snapshot.cjs').BranchSnapshot} snapshot
  * @param {string} oldRef
+ * @param {string | undefined} headRef
  */
-const readBranchWorkingTreeStatus = async (repoRoot, snapshot, oldRef) => {
-  const status = await readCommitNameStatus(repoRoot, snapshot.tree, oldRef, {
-    env: snapshot.env,
-    sort: false,
-  });
+const readBranchWorkingTreeStatus = async (repoRoot, snapshot, oldRef, headRef) => {
+  const [changes, committedChanges] = await Promise.all([
+    readCombinedChanges(repoRoot, oldRef, snapshot.tree, snapshot.env),
+    headRef ? readCombinedChanges(repoRoot, oldRef, headRef, snapshot.env) : [],
+  ]);
+  const committed = new Map(committedChanges.map(({ identity, item }) => [item.path, identity]));
   const conflicted = new Set(snapshot.conflictedPaths);
+  const ref = getCombinedSectionRef(oldRef);
+  /** @type {Map<string, ReadonlyArray<string>>} */
+  const hunkScopes = new Map();
   /** @type {Array<Pick<StatusItem, 'oldPath' | 'path' | 'status'>>} */
-  const items = status.map((item) =>
-    conflicted.has(item.path) ? { ...item, status: 'conflicted' } : item,
-  );
-  const paths = new Set(items.map((item) => item.path));
-  for (const path of conflicted) {
-    if (!paths.has(path)) {
-      items.push({ path, status: 'conflicted' });
-    }
+  const status = [];
+  for (const { identity, item } of changes) {
+    const isConflicted = conflicted.delete(item.path);
+    status.push(isConflicted ? { ...item, status: 'conflicted' } : item);
+    hunkScopes.set(item.path, [
+      `${item.path}:${ref}:${identity}`,
+      // The commit shows the same patch, so a walkthrough may name either.
+      ...(!isConflicted && committed.get(item.path) === identity
+        ? [`${item.path}:${headRef}`]
+        : []),
+    ]);
   }
-  return items;
+  for (const path of conflicted) {
+    status.push({ path, status: 'conflicted' });
+  }
+  return { section: { hunkScopes, kind: /** @type {const} */ ('combined'), ref }, status };
 };
 
 /**
@@ -653,7 +623,12 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
   const ref = getCombinedSectionRef(oldRef);
 
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const status = await readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef);
+    const { section, status } = await readBranchWorkingTreeStatus(
+      repoRoot,
+      snapshot,
+      oldRef,
+      source.headRef,
+    );
     const [state, placeholders] = await Promise.all([
       readComparisonState({
         launchPath,
@@ -663,7 +638,7 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
           blobCacheKeys: true,
           env: snapshot.env,
           literalPaths: true,
-          section: { kind: 'combined', ref },
+          section,
           showWhitespace: options.showWhitespace,
         },
         repoRoot,
@@ -689,9 +664,15 @@ const readBranchWorkingTreeState = async (launchPath, input, options = {}) => {
  * @param {(reader: {readSection: (request: DiffSectionContentRequest) => Promise<import('../../core/types.ts').DiffSection>; readImage: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>}) => Promise<T>} run
  */
 const withBranchWorkingTreeContent = async (launchPath, source, run) => {
-  const { oldRef, repoRoot } = await resolveBranchWorkingTreeComparison(launchPath, source);
+  const comparison = await resolveBranchWorkingTreeComparison(launchPath, source);
+  const { oldRef, repoRoot } = comparison;
   return withBranchSnapshot(repoRoot, async (snapshot) => {
-    const status = await readBranchWorkingTreeStatus(repoRoot, snapshot, oldRef);
+    const { section, status } = await readBranchWorkingTreeStatus(
+      repoRoot,
+      snapshot,
+      oldRef,
+      comparison.source.headRef,
+    );
     return run({
       readSection: (request) =>
         readComparisonSectionContent(
@@ -706,7 +687,7 @@ const withBranchWorkingTreeContent = async (launchPath, source, run) => {
             env: snapshot.env,
             force: request.force,
             literalPaths: true,
-            section: { kind: 'combined', ref: getCombinedSectionRef(oldRef) },
+            section,
             showWhitespace: request.showWhitespace,
           },
         ),
@@ -800,9 +781,8 @@ const listRepositoryHistory = async (launchPath, limit = 200, ref = 'HEAD') => {
 
 module.exports = {
   withBranchWorkingTreeContent,
+  resolveRangeRefs,
   listRepositoryHistory,
-  readBranchImageContent,
-  readBranchSectionContent,
   readBranchState,
   readBranchWorkingTreeImageContent,
   readBranchWorkingTreeSectionContent,
@@ -811,7 +791,7 @@ module.exports = {
   readCommitSectionContent,
   readCommitState,
   readResolvedCommitState,
-  readRangeImageContent,
-  readRangeSectionContent,
-  readRangeState,
+  readComparisonSourceImageContent,
+  readComparisonSourceSectionContent,
+  readComparisonSourceState,
 };

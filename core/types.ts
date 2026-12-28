@@ -1,8 +1,12 @@
-import type { MarkdownAnnotationAnchor } from '@nkzw/mdx-editor';
-import type { CodiffDiffStyle } from './config/types.ts';
+import type { CodiffAgentBackend, CodiffDiffStyle } from './config/types.ts';
 
 export type DiffSection = {
   binary: boolean;
+  /**
+   * Names walkthrough hunks by the contents they describe. The first scope is
+   * canonical, and the rest are accepted as aliases. Without it, hunks use `id`.
+   */
+  hunkScopes?: ReadonlyArray<string>;
   id: string;
   kind: 'combined' | 'commit' | 'pull-request' | 'staged' | 'unstaged';
   loadState?: 'binary' | 'deferred' | 'directory' | 'error' | 'ready' | 'too-large';
@@ -17,6 +21,7 @@ export type DiffSection = {
     name: string;
   };
   patch: string;
+  reviewIdentity?: string;
   summary?: {
     canLoad?: boolean;
     fileCount?: number;
@@ -35,17 +40,27 @@ export type GitFileStatus =
   | 'renamed'
   | 'untracked';
 
+export type ReviewProgressChange = {
+  fingerprint: string;
+  hunks: ReadonlyArray<{ changed: boolean; id: string; viewed: boolean }>;
+  path: string;
+  root: string;
+};
+
 export type ChangedFile = {
   fingerprint: string;
   generated?: boolean;
   oldPath?: string;
   path: string;
+  reviewFingerprint?: string;
   sections: ReadonlyArray<DiffSection>;
+  sharedViewedHunks?: ReadonlyArray<string>;
   status: GitFileStatus;
 };
 
 export type ReviewAuthor = {
   avatarUrl?: string;
+  isBot?: boolean;
   login: string;
   name?: string;
   url?: string;
@@ -150,20 +165,25 @@ export type ReviewSource =
       base: string;
       /** Head ref (right side). */
       head: string;
+      /** Commits displayed by this snapshot, including the merge base for symmetric ranges. */
+      resolved?: { newRef: string; oldRef: string };
       /** `true` for `base...head` (merge-base), `false` for `base..head` (direct). */
       symmetric: boolean;
       type: 'range';
     }
   | {
       author?: ReviewAuthor;
+      baseRef?: string;
       baseSha?: string;
       canEditDescription?: boolean;
       canEditReviewers?: boolean;
       canEditTitle?: boolean;
+      defaultBranch?: string;
       description?: string;
       draft?: boolean;
       headSha?: string;
       host?: string;
+      merged?: boolean;
       mergeState?: PullRequestMergeState;
       number?: number;
       owner?: string;
@@ -195,6 +215,7 @@ export type ReviewRequestSort = 'newest' | 'oldest' | 'updated';
 export type ReviewRequestSummary = {
   author?: string;
   draft: boolean;
+  headSha?: string;
   source: Extract<ReviewSource, { type: 'pull-request' }> & { number: number; title: string };
   state: ReviewRequestState;
   updatedAt: number;
@@ -277,25 +298,48 @@ export type RepositoryHistory = {
   root: string;
 };
 
+export type ReviewSummaryDraft = {
+  body: string;
+  id: string;
+  reviewedBase?: string;
+  reviewedHead?: string;
+};
+
+export type StoredReviewDraft = Pick<
+  import('./lib/app-types.ts').ReviewComment,
+  | 'id'
+  | 'body'
+  | 'filePath'
+  | 'sectionId'
+  | 'side'
+  | 'lineNumber'
+  | 'startLineNumber'
+  | 'startSide'
+  | 'reviewedBase'
+  | 'reviewedHead'
+  | 'lineText'
+>;
+
 export type RepositoryState = {
   branch: string | null;
   codeQualityFindings?: ReadonlyArray<PullRequestCodeQualityFinding>;
   commitMetadata?: CommitMetadata;
   /** Signed GitHub attachment URLs for the local description preview only. */
   descriptionAssetUrls?: Readonly<Record<string, string>>;
+  draftScope?: string;
   files: ReadonlyArray<ChangedFile>;
   generalComments?: ReadonlyArray<PullRequestGeneralCommentThread>;
   generatedAt: number;
   launchPath: string;
   reviewComments?: ReadonlyArray<PullRequestExistingReviewComment>;
   root: string;
+  savedDrafts?: ReadonlyArray<StoredReviewDraft>;
   source: ReviewSource;
   /** Remote Viewed files mapped to current fingerprints; absent when unavailable. */
   viewedFiles?: Readonly<Record<string, string>>;
 };
 
 export type CodiffFeatureFlags = {
-  planSharing: boolean;
   walkthroughSharing: boolean;
 };
 
@@ -308,7 +352,7 @@ export type WalkthroughProgressEvent = {
 export type CodiffMarkdownDocument = {
   content: string;
   id: string;
-  kind: 'plan' | 'repository';
+  kind: 'repository';
   path: string;
   version: string;
 };
@@ -346,52 +390,6 @@ export type SaveRepositoryFileResult = {
   status: 'conflict' | 'saved';
 };
 
-export type PlanCommentAuthor = {
-  avatarUrl?: string;
-  email?: string;
-  id: string;
-  name: string;
-  username?: string;
-};
-
-export type PlanCommentMessage = {
-  author: PlanCommentAuthor;
-  body: string;
-  canDelete?: boolean;
-  canEdit?: boolean;
-  createdAt: string;
-  id: string;
-  updatedAt: string;
-};
-
-export type PlanCommentThread = {
-  anchor: MarkdownAnnotationAnchor;
-  canReply?: boolean;
-  canResolve?: boolean;
-  createdAt: string;
-  createdBy: PlanCommentAuthor;
-  id: string;
-  messages: ReadonlyArray<PlanCommentMessage>;
-  resolution?: {
-    reason: 'agent-handled' | 'anchor-removed';
-    resolvedAt: string;
-  };
-  status: 'open' | 'resolved';
-  updatedAt: string;
-};
-
-export type PlanReview = {
-  document: {
-    id: string;
-    path: string;
-    version: string;
-  };
-  threads: ReadonlyArray<PlanCommentThread>;
-  version: 1;
-};
-
-export type PlanHandoffStatus = 'closed' | 'done';
-
 export type SharedWalkthroughSnapshot = {
   branch: string | null;
   codeQualityFindings?: ReadonlyArray<PullRequestCodeQualityFinding>;
@@ -399,10 +397,7 @@ export type SharedWalkthroughSnapshot = {
   exportedAt: string;
   files: ReadonlyArray<ChangedFile>;
   kind: 'codiff-walkthrough-share';
-  preferences: Pick<
-    CodiffPreferences,
-    'codeFontFamily' | 'codeFontSize' | 'diffStyle' | 'showWhitespace' | 'theme' | 'wordWrap'
-  >;
+  preferences: ReviewPreferences;
   repository: {
     generalComments?: ReadonlyArray<PullRequestGeneralCommentThread>;
     root: string;
@@ -412,27 +407,6 @@ export type SharedWalkthroughSnapshot = {
   reviewComments?: ReadonlyArray<PullRequestExistingReviewComment>;
   version: 1;
   walkthrough: NarrativeWalkthrough;
-};
-
-export type SharedPlanSnapshot = {
-  codiffVersion: string;
-  document: {
-    content: string;
-    name: string;
-    title: string;
-  };
-  exportedAt: string;
-  kind: 'codiff-plan-share';
-  preferences: Pick<CodiffPreferences, 'theme'>;
-  review: {
-    threads: ReadonlyArray<PlanCommentThread>;
-    version: 1;
-  };
-  source?: {
-    agent?: 'claude' | 'codex' | 'opencode' | 'pi';
-    sessionId?: string;
-  };
-  version: 1;
 };
 
 export type WalkthroughShareManifestV1 = SharedWalkthroughSnapshot;
@@ -447,7 +421,6 @@ export type ShareResult =
       status: 'failed';
     };
 
-export type SharePlanResult = ShareResult;
 export type ShareWalkthroughResult = ShareResult;
 
 export type WalkthroughContext = {
@@ -469,6 +442,8 @@ export type WalkthroughContext = {
     generatedAt: string;
     threadId?: string;
     type:
+      | 'agy-session'
+      | 'agy-session-excerpt'
       | 'codex-session'
       | 'codex-session-excerpt'
       | 'claude-session'
@@ -483,17 +458,18 @@ export type WalkthroughContext = {
 };
 
 export type CodiffLaunchOptions = {
-  agentBackend?: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentBackend?: 'codex' | 'claude' | 'opencode' | 'pi' | 'agy';
+  agyDataDir?: string;
+  agyExecutablePath?: string;
+  agySessionId?: string;
   applyUpdate?: boolean;
   claudeSessionId?: string;
   codexSessionId?: string;
+  inbox?: boolean;
   opencodeSessionId?: string;
   piSessionId?: string;
-  /** Exact Markdown file opened by the blocking plan handoff. */
-  planFile?: string;
-  /** Result file used to resume the waiting agent process. */
-  planResultFile?: string;
   repositoryPathProvided: boolean;
+  reviewByNumber?: boolean;
   source?: ReviewSource;
   walkthrough: boolean;
   walkthroughContext?: WalkthroughContext;
@@ -638,7 +614,7 @@ export type WalkthroughCommit = {
 };
 
 export type NarrativeWalkthrough = {
-  agent: 'codex' | 'claude' | 'opencode' | 'pi';
+  agent: 'codex' | 'claude' | 'opencode' | 'pi' | 'agy';
   chapters: ReadonlyArray<WalkthroughChapter>;
   /**
    * When present, the diff is a committable staging set: Codiff adds a commit
@@ -670,7 +646,13 @@ export type NarrativeWalkthroughResult =
       walkthrough: NarrativeWalkthrough;
     }
   | {
-      code?: 'CODEX_NOT_FOUND' | 'CLAUDE_NOT_FOUND' | 'OPENCODE_NOT_FOUND' | 'PI_NOT_FOUND';
+      agentId?: CodiffAgentBackend;
+      code?:
+        | 'AGY_NOT_FOUND'
+        | 'CODEX_NOT_FOUND'
+        | 'CLAUDE_NOT_FOUND'
+        | 'OPENCODE_NOT_FOUND'
+        | 'PI_NOT_FOUND';
       reason: string;
       status: 'unavailable';
     };
@@ -685,8 +667,16 @@ export type NarrativeWalkthroughRequestOptions = {
   previousWalkthrough?: NarrativeWalkthrough;
 };
 
+export type PreviousCommit = {
+  body: string;
+  hash: string;
+  subject: string;
+};
+
 /** Commit the selected files from a walkthrough's staging set. */
 export type WalkthroughCommitRequest = {
+  /** Only amend if HEAD still matches the commit loaded into the editor. */
+  amendHead?: string;
   /** Body of the commit message (everything after the subject line). */
   body: string;
   /** Repo-relative paths to commit; other staged changes are left untouched. */
@@ -757,11 +747,18 @@ export type ReviewAssistantRequest = {
 
 export type ReviewAssistantResult =
   | {
+      agentId: CodiffAgentBackend;
       reply: string;
       status: 'ready';
     }
   | {
-      code?: 'CODEX_NOT_FOUND' | 'CLAUDE_NOT_FOUND' | 'OPENCODE_NOT_FOUND' | 'PI_NOT_FOUND';
+      agentId: CodiffAgentBackend;
+      code?:
+        | 'AGY_NOT_FOUND'
+        | 'CODEX_NOT_FOUND'
+        | 'CLAUDE_NOT_FOUND'
+        | 'OPENCODE_NOT_FOUND'
+        | 'PI_NOT_FOUND';
       reason: string;
       status: 'unavailable';
     };
@@ -837,7 +834,9 @@ export type DiffImageContentResult =
 export type CodiffTheme = 'system' | 'light' | 'dark';
 
 export type CodiffPreferences = {
-  agentBackend: 'codex' | 'claude' | 'opencode' | 'pi';
+  agentBackend: 'codex' | 'claude' | 'opencode' | 'pi' | 'agy';
+  agyModel: string;
+  agyReasoningEffort: string;
   claudeModel: string;
   codeFontFamily: string;
   codeFontSize: number;
@@ -850,11 +849,11 @@ export type CodiffPreferences = {
   openAIReasoningEffort: string;
   opencodeModel: string;
   piModel: string;
+  productionFirst?: boolean;
   renderMarkdownAs: 'preview' | 'source';
   reviewCommentsPrefix: string;
   showOutdated: boolean;
   showWhitespace: boolean;
-  sidebarPosition: 'left' | 'right';
   theme: CodiffTheme;
   walkthroughPrompt: string;
   wordWrap: boolean;
@@ -863,7 +862,8 @@ export type CodiffPreferences = {
 export type ReviewPreferences = Pick<
   CodiffPreferences,
   'codeFontFamily' | 'codeFontSize' | 'diffStyle' | 'showWhitespace' | 'theme' | 'wordWrap'
->;
+> &
+  Partial<Pick<CodiffPreferences, 'productionFirst' | 'renderMarkdownAs'>>;
 
 export type CodiffUpdatePhase =
   | 'available'
@@ -916,6 +916,34 @@ export type PullRequestGeneralComment = {
   url?: string;
 };
 
+export type PullRequestDiscussionEntry = PullRequestGeneralComment & {
+  inline?: {
+    canReply: boolean;
+    canResolve: boolean;
+    filePath: string;
+    line?: number;
+    outdated: boolean;
+    resolved: boolean;
+    rootId: number;
+    threadId?: string;
+  };
+  review?: 'approved' | 'requested changes' | 'dismissed';
+};
+
+export type PullRequestDiscussion = {
+  entries: ReadonlyArray<PullRequestDiscussionEntry>;
+  lastReviewedAt?: string;
+  unavailable: ReadonlyArray<string>;
+};
+
+export type PullRequestThreadAction =
+  | { action: 'comment'; body: string; url: string }
+  | ({
+      rootId: number;
+      threadId: string;
+      url: string;
+    } & ({ action: 'resolve' } | { action: 'reply'; body: string }));
+
 export type PullRequestGeneralCommentThread = {
   canReply?: boolean;
   canResolve?: boolean;
@@ -928,6 +956,7 @@ export type PullRequestReviewEvent = 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES';
 
 export type SubmitPullRequestCommentRequest = {
   comment: PullRequestReviewComment;
+  drafts?: ReadonlyArray<Pick<StoredReviewDraft, 'id' | 'body'>>;
   source: Extract<ReviewSource, { type: 'pull-request' }>;
 };
 
@@ -940,6 +969,7 @@ export type SetPullRequestFileViewedRequest = {
 export type SubmitPullRequestReviewRequest = {
   body?: string;
   comments: ReadonlyArray<PullRequestReviewComment>;
+  drafts?: ReadonlyArray<Pick<StoredReviewDraft, 'id' | 'body'>>;
   event: PullRequestReviewEvent;
   source: Extract<ReviewSource, { type: 'pull-request' }>;
 };

@@ -1,9 +1,12 @@
 // @ts-check
 
-/* eslint-disable @typescript-eslint/no-require-imports, no-undef */
+/* eslint-disable @typescript-eslint/no-require-imports */
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { copyFile, mkdir } = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 const { dirname, join } = require('node:path');
+const { productName } = require('./package.json').build;
 
 const electronCachePath = process.env.ELECTRON_CACHE || join(__dirname, '.cache/electron');
 const entitlementsPath = join(__dirname, 'electron/entitlements.plist');
@@ -14,9 +17,15 @@ const macIconAssetName = 'Icon';
 const macAssetCatalogPath = existsSync(join(__dirname, 'electron/icons/Assets.car'))
   ? './electron/icons/Assets.car'
   : undefined;
-const linuxIconPath = './electron/icons/icon.png';
+const linuxPackageOptions = {
+  bin: 'resources/app/bin/codiff',
+  desktopTemplate: join(__dirname, 'electron/linux/codiff.desktop'),
+  genericName: productName,
+  icon: './electron/icons/icon.png',
+  mimeType: ['x-scheme-handler/codiff'],
+  productName,
+};
 const windowsIconPath = './electron/icons/icon.ico';
-const walkthroughDiffRuntimePath = 'core/lib/narrative-walkthrough-diff.cjs';
 const skipSquirrel = process.env.CODIFF_SKIP_SQUIRREL === '1';
 const osxNotarize =
   process.env.APPLE_ID && process.env.APPLE_PASSWORD && process.env.APPLE_TEAM_ID
@@ -52,15 +61,58 @@ const osxNotarize =
 /** @type {CodiffForgeConfig} */
 module.exports = {
   hooks: {
-    packageAfterCopy: async (_forgeConfig, buildPath) => {
-      const source = join(__dirname, walkthroughDiffRuntimePath);
-      const destination = join(buildPath, walkthroughDiffRuntimePath);
+    packageAfterCopy: async (_forgeConfig, buildPath, _electronVersion, platform, arch) => {
+      if (
+        (platform === 'darwin' || platform === 'linux' || platform === 'win32') &&
+        (arch === 'arm64' || arch === 'x64')
+      ) {
+        const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
+        const target =
+          cpu +
+          { darwin: '-apple-darwin', linux: '-unknown-linux-gnu', win32: '-pc-windows-msvc' }[
+            platform
+          ];
+        const executable = platform === 'win32' ? 'codiff.exe' : 'codiff';
+        const targetDir = join(__dirname, 'target');
+        await promisify(execFile)(
+          'cargo',
+          [
+            'build',
+            '--locked',
+            '--release',
+            '-p',
+            'codiff',
+            '--target',
+            target,
+            '--target-dir',
+            targetDir,
+          ],
+          { cwd: __dirname },
+        );
+        await copyFile(
+          join(targetDir, target, 'release', executable),
+          join(buildPath, 'bin', executable),
+        );
+      }
 
-      await mkdir(dirname(destination), { recursive: true });
-      await copyFile(source, destination);
+      for (const path of [
+        'core/lib/narrative-walkthrough-diff.js',
+        'core/lib/generated-paths.json',
+        'core/walkthrough/narrative-walkthrough.schema.json',
+      ]) {
+        const destination = join(buildPath, path);
+        await mkdir(dirname(destination), { recursive: true });
+        await copyFile(join(__dirname, path), destination);
+      }
     },
     prePackage: async (forgeConfig, platform) => {
-      if (platform !== 'darwin' || !macAssetCatalogPath) {
+      if (platform !== 'darwin') {
+        return;
+      }
+
+      // Electron Packager uses the executable name for CFBundleDisplayName.
+      forgeConfig.packagerConfig.executableName = productName;
+      if (!macAssetCatalogPath) {
         return;
       }
 
@@ -95,15 +147,11 @@ module.exports = {
       platforms: ['win32'],
     },
     {
-      config: {
-        icon: linuxIconPath,
-      },
+      config: { options: linuxPackageOptions },
       name: '@electron-forge/maker-deb',
     },
     {
-      config: {
-        icon: linuxIconPath,
-      },
+      config: { options: linuxPackageOptions },
       name: '@electron-forge/maker-rpm',
     },
   ],
@@ -120,13 +168,19 @@ module.exports = {
       /^\/\.DS_Store$/,
       /^\/\.cache(?:$|\/)/,
       /^\/\.enum_manifest\.json$/,
-      /^\/\.env(?:$|[.])/,
+      /\/\.(?:env|dev\.vars)(?:$|[.])/,
+      // These workspaces contain local Worker state, test fixtures and agent runs.
+      /^\/(?:web|service|test|evals)(?:$|\/)/,
+      /^\/electron\/(?:__tests__|benchmarks)(?:$|\/)/,
       /^\/\.git(?:$|\/)/,
       /^\/\.gitignore$/,
       /^\/\.github(?:$|\/)/,
       /^\/\.vite-hooks(?:$|\/)/,
       /^\/\.vscode(?:$|\/)/,
+      /^\/\.rustfmt\.toml$/,
+      /^\/Cargo\.(?:toml|lock)$/,
       /^\/README\.md$/,
+      /^\/bin\/codiff\.cmd$/,
       /^\/coverage(?:$|\/)/,
       /^\/docs(?:$|\/)/,
       /^\/examples(?:$|\/)/,
@@ -136,10 +190,13 @@ module.exports = {
       /^\/pnpm-workspace\.yaml$/,
       /^\/public(?:$|\/)/,
       /^\/core(?:$|\/)/,
+      /^\/crates(?:$|\/)/,
+      /^\/rust-toolchain\.toml$/,
+      /^\/target(?:$|\/)/,
       /^\/tsconfig/,
       /^\/vite\.config\./,
     ],
-    name: 'Codiff',
+    name: productName,
     ...(osxNotarize ? { osxNotarize } : {}),
     osxSign: {
       continueOnError: false,

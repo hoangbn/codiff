@@ -24,11 +24,6 @@ vi.mock('./sharing/ConnectPage.tsx', () => ({
     throw suspendedPage;
   },
 }));
-vi.mock('./sharing/PlanPage.tsx', () => ({
-  default: () => {
-    throw suspendedPage;
-  },
-}));
 vi.mock('./sharing/StatsPage.tsx', () => ({
   default: () => <main className="codiff-web-stats">Stats</main>,
 }));
@@ -38,8 +33,9 @@ vi.mock('./sharing/WalkthroughPage.tsx', () => ({
   },
 }));
 
+import ErrorPage from '../pages/_error.tsx';
+import MissingPage from '../pages/_not-found.tsx';
 import ConnectRoute from '../pages/connect/[code].tsx';
-import PlanRoute from '../pages/p/[slug].tsx';
 import StatsRoute from '../pages/stats.tsx';
 import WalkthroughRoute from '../pages/w/[slug].tsx';
 import App from './App.tsx';
@@ -76,7 +72,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-test.each([PlanRoute, WalkthroughRoute, ConnectRoute])(
+test.each([WalkthroughRoute, ConnectRoute])(
   'uses the shared Thinking state while loading %s',
   async (Page) => {
     auth.useSession.mockReturnValue({ data: null, isPending: false });
@@ -96,13 +92,29 @@ test.each([PlanRoute, WalkthroughRoute, ConnectRoute])(
   },
 );
 
+test('shows a recovery link and a reference for unexpected page failures', async () => {
+  const error = {
+    id: 'ref-123',
+    message: 'Internal Server Error',
+    origin: 'server' as const,
+    status: 500,
+  };
+  await act(async () => root.render(<ErrorPage error={error} />));
+  expect(container.textContent).toContain('ref-123');
+  expect(container.querySelector('a')?.getAttribute('href')).toBe('/');
+  await act(async () => root.render(<MissingPage error={{ ...error, status: 404 }} />));
+  expect(container.querySelector('h1')?.textContent).toBe('Page not found');
+  expect(container.textContent).not.toContain('ref-123');
+});
+
 test('renders stats inside the standard public shell and header', async () => {
   auth.useSession.mockReturnValue({ data: null, isPending: false });
 
   await act(async () => root.render(<StatsRoute />));
 
   expect(container.querySelector('.codiff-web-shell')).not.toBeNull();
-  expect(container.querySelector('.codiff-web-header')).not.toBeNull();
+  expect(container.querySelector('.nkzw-header[data-nkzw-align=center]')).not.toBeNull();
+  expect(container.querySelector('.nkzw-footer[data-nkzw-layout=inline]')).not.toBeNull();
   expect(container.querySelector('.codiff-web-stats')?.textContent).toBe('Stats');
 });
 
@@ -111,37 +123,60 @@ test('shows the aligned public guide and starts GitHub sign-in from the header',
 
   await act(async () => root.render(<App />));
 
-  expect(container.textContent).toContain('Effective code reviews locally and on the web');
-  expect(container.textContent).toContain('$codiff plan');
+  for (const region of ['header', 'h1']) {
+    const logo = container.querySelector(region + ' picture')!;
+    expect(logo.querySelector('img')?.getAttribute('src')).toContain('icon.webp');
+    expect(
+      logo.querySelector('source[media="(prefers-color-scheme: dark)"]')?.getAttribute('srcset'),
+    ).toBe('/icon-dark.svg');
+  }
+  expect(container.textContent).toContain('Review code on your desktop or in the terminal');
   expect(container.textContent).toContain('$codiff share');
   expect(container.textContent).toContain('$codiff share pr 131');
   expect(container.textContent).toContain('codiff --share pr 232');
   expect(container.textContent).not.toContain('codiff mr');
   expect(container.textContent).not.toContain('$codiff share mr');
-  expect(container.querySelectorAll('button')).toHaveLength(2);
-  expect(
-    [...container.querySelectorAll('button')].every(
-      (button) => button.textContent === 'Continue with GitHub',
-    ),
-  ).toBe(true);
-  const footerCredit = container.querySelector('.codiff-web-footer-credit');
-  expect(footerCredit?.textContent).toContain(
-    'Created by Nakazawa Tech • Tokens sponsored by Cloudflare & OpenAI',
+  const signIn = container.querySelector<HTMLButtonElement>(
+    'header [aria-label="Sign in with GitHub"]',
   );
-  expect(footerCredit?.querySelector('.codiff-web-footer-brand')).not.toBeNull();
-  expect(container.querySelector('.codiff-web-footer-tagline')).toBeNull();
-  const githubLink = container.querySelector<HTMLAnchorElement>('.codiff-web-footer-github');
-  expect(githubLink?.href).toBe('https://github.com/nkzw-tech/codiff');
-  expect(githubLink?.target).toBe('_blank');
-  expect(githubLink?.textContent).toBe('Star on GitHub');
-
-  await click(container.querySelector('button')!);
+  const footer = container.querySelector('.nkzw-footer');
+  expect(footer?.querySelector('.nkzw-nakazawa')?.getAttribute('href')).toBe(
+    'https://nakazawa.tech',
+  );
+  expect(container.querySelector('.codiff-web-guide-intro a')?.getAttribute('href')).toBe(
+    'https://github.com/nkzw-tech/codiff/releases/latest',
+  );
+  for (const region of ['header', 'footer']) {
+    expect(container.querySelector(region + ' .nkzw-site-github')?.getAttribute('href')).toBe(
+      'https://github.com/nkzw-tech/codiff',
+    );
+  }
+  await click(signIn!);
 
   expect(auth.signIn.social).toHaveBeenCalledWith({
     callbackURL: '/?source=homepage#guide',
     errorCallbackURL: '/?source=homepage#guide',
     provider: 'github',
   });
+});
+
+test('switches the homepage preview between desktop and terminal in both themes', async () => {
+  auth.useSession.mockReturnValue({ data: null, isPending: false });
+  await act(async () => root.render(<App />));
+
+  const preview = container.querySelector('aside[aria-label="Codiff preview"]')!;
+  const [desktop, terminal] = preview.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+  for (const [button, filename] of [
+    [terminal, 'codiff-tui'],
+    [desktop, 'codiff'],
+  ] as const) {
+    await click(button);
+    expect(preview.querySelector(':checked')).toBe(button);
+    expect(preview.querySelector('img')?.src).toContain(filename + '-light.webp');
+    expect(
+      preview.querySelector('source[media="(prefers-color-scheme: dark)"]')?.getAttribute('srcset'),
+    ).toContain(filename + '-dark.webp');
+  }
 });
 
 test('shows the matching authenticated account menu and signs out', async () => {
@@ -157,11 +192,11 @@ test('shows the matching authenticated account menu and signs out', async () => 
 
   await act(async () => root.render(<App />));
 
-  expect(container.textContent).not.toContain('Continue with GitHub');
+  expect(container.querySelector('[aria-label="Sign in with GitHub"]')).toBeNull();
   expect(container.querySelector('.codiff-web-user-name')?.textContent).toBe('Ada Lovelace');
-  expect(container.querySelector<HTMLImageElement>('.codiff-web-user-avatar')?.src).toBe(
-    'https://example.com/avatar.png',
-  );
+  expect(
+    container.querySelector<HTMLImageElement>('.codiff-web-user-menu-trigger img.nkzw-avatar')?.src,
+  ).toBe('https://example.com/avatar.png');
   const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
   expect(trigger?.getAttribute('aria-label')).toBe('Account menu for Ada Lovelace');
 
@@ -175,7 +210,8 @@ test('shows the matching authenticated account menu and signs out', async () => 
 });
 
 test('keeps the account menu open when GitHub sign-out fails', async () => {
-  auth.signOut.mockRejectedValue(new Error('Network unavailable.'));
+  const request = Promise.withResolvers<void>();
+  auth.signOut.mockReturnValueOnce(request.promise);
   auth.useSession.mockReturnValue({
     data: {
       user: {
@@ -187,13 +223,26 @@ test('keeps the account menu open when GitHub sign-out fails', async () => {
   });
 
   await act(async () => root.render(<App />));
-  expect(container.querySelector('.codiff-web-user-avatar-fallback')?.textContent).toBe('AL');
+  expect(
+    container.querySelector('.codiff-web-user-menu-trigger .nkzw-avatar[data-fallback]')
+      ?.textContent,
+  ).toBe('AL');
 
   await click(container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
-  await click(document.body.querySelector<HTMLElement>('[role="menuitem"]')!);
+  const signOut = document.body.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+  await click(signOut);
+  expect(signOut.textContent).toBe('Sign out');
+  expect(signOut.hasAttribute('data-disabled')).toBe(true);
+  await click(signOut);
+  expect(auth.signOut).toHaveBeenCalledOnce();
 
-  expect(document.body.querySelector('[role="menuitem"]')?.textContent).toBe('Sign out');
+  await act(async () => request.reject(new Error('Network unavailable.')));
+  expect(signOut.hasAttribute('data-disabled')).toBe(false);
   expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
     'Unable to sign out. Try again.',
   );
+
+  await click(signOut);
+  expect(auth.signOut).toHaveBeenCalledTimes(2);
+  expect(document.body.querySelector('[role="menu"]')).toBeNull();
 });

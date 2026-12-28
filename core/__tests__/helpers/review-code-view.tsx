@@ -8,25 +8,33 @@ import type { ChangedFile, ReviewSource } from '../../types.ts';
 export type { ReviewDiffBlock } from '../../app/components/ReviewCodeView.tsx';
 
 const codeViewMockState = vi.hoisted(() => ({
+  closeSearch: vi.fn(),
   hiddenAnnotationItemIds: new Set<string>(),
   lastItems: [] as ReadonlyArray<CodeViewItem<unknown>>,
   lastOptions: null as Record<string, unknown> | null,
+  navigateSearch: vi.fn(),
+  openSearch: vi.fn(),
   postRenderNodes: [] as Array<HTMLElement>,
   renderCount: 0,
   renderedElements: new Map<string, HTMLElement>(),
   scrollTo: vi.fn(),
+  setSelectedLines: vi.fn(),
   unrenderedItemIds: new Set<string>(),
 }));
 export const codeViewMock = codeViewMockState;
 
 export const resetCodeViewMock = () => {
+  codeViewMock.closeSearch.mockClear();
   codeViewMock.hiddenAnnotationItemIds.clear();
   codeViewMock.lastItems = [];
   codeViewMock.lastOptions = null;
+  codeViewMock.navigateSearch.mockClear();
+  codeViewMock.openSearch.mockClear();
   codeViewMock.postRenderNodes = [];
   codeViewMock.renderedElements.clear();
   codeViewMock.renderCount = 0;
   codeViewMock.scrollTo.mockClear();
+  codeViewMock.setSelectedLines.mockClear();
   codeViewMock.unrenderedItemIds.clear();
 };
 
@@ -64,6 +72,9 @@ vi.mock('@pierre/diffs/react', async () => {
       const scrollAttemptByIdRef = React.useRef(new Map<string, number>());
       const scrollTopRef = React.useRef(0);
 
+      // Pierre also reports newly mounted items when scrolling without
+      // replacing the items or their options.
+      const viewport = JSON.stringify([...codeViewMock.unrenderedItemIds]);
       React.useLayoutEffect(() => {
         codeViewMock.renderCount += 1;
         itemsRef.current = props.items;
@@ -78,7 +89,7 @@ vi.mock('@pierre/diffs/react', async () => {
           codeViewMock.postRenderNodes[index] = node;
           props.options?.onPostRender?.(node, {}, 'update', { item });
         });
-      }, [props.items, props.options]);
+      }, [props.items, props.options, viewport]);
 
       const viewer = React.useMemo(
         () => ({
@@ -110,8 +121,12 @@ vi.mock('@pierre/diffs/react', async () => {
         ref,
         () => ({
           clearSelectedLines: () => {},
+          closeSearch: codeViewMock.closeSearch,
           getInstance: () => viewer,
           getItem: (id: string) => itemsRef.current.find((item) => item.id === id),
+          isSearchOpen: () => false,
+          navigateSearch: codeViewMock.navigateSearch,
+          openSearch: codeViewMock.openSearch,
           scrollTo: (target: { behavior?: string; id: string; offset?: number }) => {
             codeViewMock.scrollTo(target);
             const attempts = (scrollAttemptByIdRef.current.get(target.id) ?? 0) + 1;
@@ -123,6 +138,7 @@ vi.mock('@pierre/diffs/react', async () => {
             }
             props.onScroll?.(scrollTopRef.current, viewer);
           },
+          setSelectedLines: codeViewMock.setSelectedLines,
         }),
         [props, viewer],
       );
@@ -183,7 +199,6 @@ type ReviewCodeViewHarnessProps = Partial<ComponentProps<typeof ReviewCodeView>>
 export function ReviewCodeViewHarness({ files, ...overrides }: ReviewCodeViewHarnessProps) {
   return (
     <ReviewCodeView
-      activeSearchMatch={null}
       agentId="codex"
       agentLabel="Codex"
       collapsed={new Set()}
@@ -193,7 +208,6 @@ export function ReviewCodeViewHarness({ files, ...overrides }: ReviewCodeViewHar
       files={files}
       focusCommentId={null}
       focusCommentRequest={0}
-      forceExpandedPaths={new Set()}
       gitIdentity={null}
       hunkNavigation={null}
       itemVersionByKey={{}}
@@ -211,7 +225,6 @@ export function ReviewCodeViewHarness({ files, ...overrides }: ReviewCodeViewHar
       onToggleViewed={() => {}}
       onUpdateComment={() => {}}
       scrollTarget={null}
-      searchQuery=""
       selectedPath={null}
       showWhitespace={false}
       source={source}

@@ -1,4 +1,4 @@
-import { type RepositoryState } from '../../types.ts';
+import type { RepositoryState } from '../../types.ts';
 
 export const createPullRequestState = (): RepositoryState => ({
   branch: null,

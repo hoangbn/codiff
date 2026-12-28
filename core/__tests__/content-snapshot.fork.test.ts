@@ -1,4 +1,6 @@
-import { chmod, symlink, unlink } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { chmod, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { expect, test } from 'vite-plus/test';
@@ -10,7 +12,7 @@ import type {
   RepositoryState,
 } from '../types.ts';
 import { commitAll, git, withRepo, writeRepoFile } from './helpers/git-state.ts';
-import { createTemporaryDirectory } from './helpers/resources.ts';
+import { createTemporaryDirectory, createTemporaryEnvironment } from './helpers/resources.ts';
 
 const require = createRequire(import.meta.url);
 const { captureRepositoryContent, readDiffSectionContent, readRepositoryState } =
@@ -204,3 +206,137 @@ test.each(renderingCases)(
     });
   },
 );
+
+test.each(['working-tree', 'branch-working-tree'] as const)(
+  '%s capture starts as many Git processes for many files as for a few',
+  async (type) => {
+    const countProcesses = async (total: number) => {
+      let started = 0;
+      await withRepo(async (repo) => {
+        const paths = Array.from({ length: total }, (_, index) => `file-${index}.txt`);
+        for (const path of paths) {
+          await writeRepoFile(repo, path, `base ${path}\n`);
+        }
+        await commitAll(repo, 'base');
+        const ref = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+        for (const path of paths) {
+          await writeRepoFile(repo, path, `staged ${path}\n`);
+        }
+        await git(repo, ['add', '.']);
+        for (const path of paths) {
+          await writeRepoFile(repo, path, `working ${path}\n`);
+        }
+        const state = await readRepositoryState(repo, { ref, type });
+        await using directory = await createTemporaryDirectory('codiff-process-count-');
+        await using traces = await createTemporaryDirectory('codiff-process-trace-');
+        const trace = join(traces.path, 'trace.jsonl');
+        const capture = async () => {
+          using _environment = createTemporaryEnvironment({ GIT_TRACE2_EVENT: trace });
+          return await captureRepositoryContent(state, directory.path);
+        };
+        const captured = await capture();
+        started = readFileSync(trace, 'utf8').match(/"event":"start"/g)!.length;
+        await git(repo, ['reset', '-q', '--hard']);
+        for (const path of paths) {
+          const section = await captured.readSection({
+            force: true,
+            kind: type === 'working-tree' ? 'unstaged' : 'combined',
+            path,
+            source: state.source,
+          });
+          expect(section.oldFile?.contents).toBe(
+            `${type === 'working-tree' ? 'staged' : 'base'} ${path}\n`,
+          );
+          expect(section.newFile?.contents).toBe(`working ${path}\n`);
+          expect(section.hunkScopes).toEqual(
+            state.files.find((file) => file.path === path)!.sections[0].hunkScopes,
+          );
+        }
+      });
+      return started;
+    };
+    expect(await countProcesses(40)).toBe(await countProcesses(4));
+  },
+  60_000,
+);
+
+test('capture keeps binary, empty and shared contents, and reports a missing object', async () => {
+  await withRepo(async (repo) => {
+    const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 10, 255, 10]);
+    await writeFile(join(repo, 'image.png'), image);
+    await writeRepoFile(repo, 'empty.txt', '');
+    await writeRepoFile(repo, 'first.txt', 'shared\n');
+    await writeRepoFile(repo, 'second.txt', 'shared\n');
+    await commitAll(repo, 'base');
+    const ref = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await writeFile(join(repo, 'image.png'), Buffer.concat([image, image]));
+    for (const path of ['empty.txt', 'first.txt', 'second.txt']) {
+      await writeRepoFile(repo, path, `new ${path}\n`);
+    }
+    const state = await readRepositoryState(repo, { ref, type: 'branch-working-tree' });
+    await using directory = await createTemporaryDirectory('codiff-capture-contents-');
+    const captured = await captureRepositoryContent(state, directory.path);
+    const read = (path: string) =>
+      captured.readSection({ force: true, kind: 'combined', path, source: state.source });
+    expect((await read('empty.txt')).oldFile?.contents).toBe('');
+    expect((await read('first.txt')).oldFile?.contents).toBe('shared\n');
+    expect((await read('second.txt')).oldFile?.contents).toBe('shared\n');
+    const images = await captured.readImage({
+      kind: 'combined',
+      path: 'image.png',
+      source: state.source,
+    });
+    expect(images).toMatchObject({
+      newImage: {
+        dataUrl: `data:image/png;base64,${Buffer.concat([image, image]).toString('base64')}`,
+      },
+      oldImage: { dataUrl: `data:image/png;base64,${image.toString('base64')}` },
+    });
+
+    const object = (await git(repo, ['rev-parse', 'HEAD:first.txt'])).trim();
+    await unlink(join(repo, '.git', 'objects', object.slice(0, 2), object.slice(2)));
+    await using missing = await createTemporaryDirectory('codiff-capture-missing-');
+    await expect(captureRepositoryContent(state, missing.path)).rejects.toThrow(
+      'could not get object info',
+    );
+  });
+});
+
+test('capture keeps an image at the size limit and leaves out a larger one', async () => {
+  await withRepo(async (repo) => {
+    const limit = 32 * 1024 * 1024;
+    await writeFile(join(repo, 'fits.png'), Buffer.alloc(limit));
+    await writeFile(join(repo, 'large.png'), Buffer.alloc(limit + 1));
+    await commitAll(repo, 'base');
+    const ref = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await writeFile(join(repo, 'fits.png'), 'small');
+    await writeFile(join(repo, 'large.png'), 'small');
+    const state = await readRepositoryState(repo, { ref, type: 'branch-working-tree' });
+    await using directory = await createTemporaryDirectory('codiff-capture-limit-');
+    const captured = await captureRepositoryContent(state, directory.path);
+    const read = (path: string) =>
+      captured.readImage({ kind: 'combined', path, source: state.source });
+    expect(await read('fits.png')).toMatchObject({ status: 'ready' });
+    expect(await read('large.png')).toEqual({
+      reason: 'Image exceeds the Codiff image size limit.',
+      status: 'unavailable',
+    });
+  });
+});
+
+test('capture reports an object whose contents are damaged', async () => {
+  await withRepo(async (repo) => {
+    // Random contents, so cutting the file short leaves its header readable.
+    await writeFile(join(repo, 'image.png'), randomBytes(100_000));
+    await commitAll(repo, 'base');
+    const ref = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await writeFile(join(repo, 'image.png'), 'small');
+    const state = await readRepositoryState(repo, { ref, type: 'branch-working-tree' });
+    const object = (await git(repo, ['rev-parse', 'HEAD:image.png'])).trim();
+    const objectPath = join(repo, '.git', 'objects', object.slice(0, 2), object.slice(2));
+    await chmod(objectPath, 0o644);
+    await truncate(objectPath, 50_000);
+    await using directory = await createTemporaryDirectory('codiff-capture-damaged-');
+    await expect(captureRepositoryContent(state, directory.path)).rejects.toThrow(object);
+  });
+});

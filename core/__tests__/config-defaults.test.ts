@@ -1,4 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +25,10 @@ const {
   createDefaultConfig: typeof createDefaultConfig;
   readConfig: () => ReturnType<typeof createDefaultConfig>;
   watchConfig: (onChange: (config: ReturnType<typeof createDefaultConfig>) => void) => () => void;
-  writeConfig: (config: ReturnType<typeof createDefaultConfig>) => void;
+  writeConfig: (
+    config: ReturnType<typeof createDefaultConfig>,
+    options?: { saveInterface?: boolean },
+  ) => void;
 };
 
 const readElectronConfig = (raw: unknown) => {
@@ -70,6 +80,70 @@ test.each([
   },
 );
 
+test('saving the settings keeps the terminal mode settings', () => {
+  using home = createTemporaryDirectorySync('codiff-config-terminal.');
+  using _environment = createTemporaryEnvironment({ HOME: home.path });
+  const configDirectory = join(home.path, '.codiff');
+  mkdirSync(configDirectory);
+  const terminal = { keys: { quit: 'x' }, walkthrough: false };
+  writeFileSync(join(configDirectory, 'codiff.jsonc'), `${JSON.stringify({ terminal })}\n`);
+
+  const config = readConfig();
+  config.settings.codeFontSize = 19;
+  writeFileSync(join(configDirectory, 'codiff.jsonc'), '{');
+  writeConfig(config);
+
+  const configPath = join(configDirectory, 'codiff.jsonc');
+  const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+  expect(saved.terminal).toEqual(terminal);
+  expect(saved.settings.codeFontSize).toBe(19);
+
+  // A file broken while it is edited by hand keeps the terminal mode settings last read.
+  writeFileSync(configPath, '{ "terminal": ');
+  writeConfig(config);
+  expect(JSON.parse(readFileSync(configPath, 'utf8')).terminal).toEqual(terminal);
+});
+
+test('desktop saves preserve a launcher preference set after the window opened', () => {
+  using directory = createTemporaryDirectorySync('codiff-interface.');
+  using _environment = createTemporaryEnvironment({ CODIFF_CONFIG_DIR: directory.path });
+  const config = readConfig();
+  writeConfig(config);
+  const path = join(directory.path, 'codiff.jsonc');
+  expect(JSON.parse(readFileSync(path, 'utf8')).settings).not.toHaveProperty('interface');
+  writeFileSync(path, '{"settings":{"interface":"tui"}}');
+  writeConfig(config);
+  expect(readConfig().settings.interface).toBe('tui');
+});
+
+test('changing the launcher preference explicitly keeps terminal settings', () => {
+  using directory = createTemporaryDirectorySync('codiff-interface.');
+  using _environment = createTemporaryEnvironment({ CODIFF_CONFIG_DIR: directory.path });
+  const path = join(directory.path, 'codiff.jsonc');
+  writeFileSync(path, '{"settings":{"interface":"tui"},"terminal":{"walkthrough":false}}');
+  const config = readConfig();
+  config.settings.interface = 'app';
+  writeConfig(config, { saveInterface: true });
+  expect(readConfig().settings.interface).toBe('app');
+  delete config.settings.interface;
+  writeConfig(config, { saveInterface: true });
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  expect(saved.settings).not.toHaveProperty('interface');
+  expect(saved.terminal).toEqual({ walkthrough: false });
+});
+
+test('default view is saved separately from the launcher interface', () => {
+  using directory = createTemporaryDirectorySync('codiff-default-view.');
+  using _environment = createTemporaryEnvironment({ CODIFF_CONFIG_DIR: directory.path });
+  const path = join(directory.path, 'codiff.jsonc');
+  writeFileSync(path, '{"settings":{"interface":"tui","defaultView":"other"}}');
+  const config = readConfig();
+  expect(config.settings.defaultView).toBe('review');
+  config.settings.defaultView = 'inbox';
+  writeConfig(config);
+  expect(readConfig().settings).toMatchObject({ defaultView: 'inbox', interface: 'tui' });
+});
+
 test('schema defaults match config defaults', () => {
   const defaults = createDefaultConfig();
 
@@ -107,14 +181,12 @@ test('electron config normalizes code font settings', () => {
   expect(readElectronConfig({ settings: { codeFontSize: 99 } }).settings.codeFontSize).toBe(32);
 });
 
-test('electron config normalizes sidebar position', () => {
-  expect(readElectronConfig({}).settings.sidebarPosition).toBe('left');
-  expect(
-    readElectronConfig({ settings: { sidebarPosition: 'right' } }).settings.sidebarPosition,
-  ).toBe('right');
-  expect(
-    readElectronConfig({ settings: { sidebarPosition: 'bottom' } }).settings.sidebarPosition,
-  ).toBe('left');
+test('older configs ignore the retired sidebar position without losing other preferences', () => {
+  const { settings } = readElectronConfig({
+    settings: { sidebarPosition: 'right', theme: 'dark' },
+  });
+  expect(settings).not.toHaveProperty('sidebarPosition');
+  expect(settings.theme).toBe('dark');
 });
 
 test('old configurations retain automatic reasoning and custom values survive save and reload', async () => {
@@ -208,6 +280,7 @@ test('electron defaults load from packaged app shape', () => {
 });
 
 test('npm package includes runtime config and bundled skills', () => {
+  expect(packageJson.files).toContain('agy');
   expect(packageJson.files).toContain('config');
   expect(packageJson.files).toContain('codex');
   expect(packageJson.files).toContain('claude');

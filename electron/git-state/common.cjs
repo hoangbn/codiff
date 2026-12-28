@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile);
  * @typedef {import('../../core/types.ts').SubmitPullRequestReviewRequest} SubmitPullRequestReviewRequest
  * @typedef {'staged' | 'unstaged'} WorkingTreeSectionKind
  * @typedef {{cacheKey: string; contents: string; name: string}} TextFile
- * @typedef {{reason: string; canLoad?: boolean; fileCount?: number; fingerprint?: string; limit?: number; loadState?: DiffSection['loadState']; size?: number}} DiffSummary
+ * @typedef {{reason: string; canLoad?: boolean; fileCount?: number; fingerprint?: string; limit?: number; size?: number}} DiffSummary
  * @typedef {{available?: boolean; binary: boolean; file?: TextFile; fingerprint?: string; loadState?: DiffSection['loadState']; summary?: DiffSummary}} FileContentResult
  * @typedef {{
  *   conflictStage?: 1 | 2 | 3;
@@ -62,6 +62,72 @@ const git = async (repoPath, args, options = {}) => {
     maxBuffer: 1024 * 1024 * 64,
   });
   return stdout;
+};
+
+/**
+ * Run a Git command that prints patches without letting it save anything in the
+ * repository. A driver with `cachetextconv` stores its output as objects and a
+ * notes ref, and `git diff` rewrites the index to refresh file times, even with
+ * optional locks off.
+ *
+ * @param {string} repoPath
+ * @param {ReadonlyArray<string>} args
+ * @param {{env?: NodeJS.ProcessEnv}} [options]
+ */
+const gitPatch = async (repoPath, args, options = {}) => {
+  const env = options.env ?? process.env;
+  const cachedDrivers = await git(
+    repoPath,
+    ['config', '--null', '--name-only', '--get-regexp', String.raw`^diff\..*\.cachetextconv$`],
+    { env },
+  ).catch(() => '');
+  const count = Number(env.GIT_CONFIG_COUNT || 0);
+  const names = ['diff.autoRefreshIndex', ...new Set(cachedDrivers.split('\0').filter(Boolean))];
+  return git(repoPath, args, {
+    env: {
+      ...env,
+      GIT_CONFIG_COUNT: String(count + names.length),
+      ...Object.fromEntries(
+        names.flatMap((name, index) => [
+          [`GIT_CONFIG_KEY_${count + index}`, name],
+          [`GIT_CONFIG_VALUE_${count + index}`, 'false'],
+        ]),
+      ),
+      // Git refuses every ref update inside a quarantine, whatever the configuration says.
+      GIT_QUARANTINE_PATH: repoPath,
+    },
+  });
+};
+
+// Windows limits a whole command line to 32,767 characters.
+const COMMAND_LINE_PATHS_LIMIT = 24_000;
+
+/**
+ * Split items so the paths they put on a command line stay inside the Windows
+ * limit, for the Git commands that cannot read paths from standard input.
+ *
+ * @template T
+ * @param {ReadonlyArray<T>} items
+ * @param {(item: T) => ReadonlyArray<string>} getPaths
+ * @param {number} [maxItems]
+ */
+const batchForCommandLine = (items, getPaths, maxItems = 200) => {
+  /** @type {Array<Array<T>>} */
+  const batches = [];
+  let length = 0;
+  for (const item of items) {
+    // Allow for `:(literal)`, quotes, and the separating space.
+    const size = getPaths(item).reduce((total, path) => total + path.length + 13, 0);
+    const batch = batches.at(-1);
+    if (!batch || batch.length >= maxItems || length + size > COMMAND_LINE_PATHS_LIMIT) {
+      batches.push([item]);
+      length = size;
+    } else {
+      batch.push(item);
+      length += size;
+    }
+  }
+  return batches;
 };
 
 /**
@@ -319,9 +385,6 @@ const validateRepositoryPath = (path) => {
 
   return normalized;
 };
-
-/** @param {string} path */
-const validateProviderPath = (path) => validateRepositoryPath(path);
 
 /** @param {string} repoRoot @param {string} path */
 const readFileStat = async (repoRoot, path) => {
@@ -631,6 +694,14 @@ const createPatchForNewFile = (path, contents) => {
     .concat(noNewline, '\n');
 };
 
+/**
+ * git/GitHub emit `Binary files a/x and b/x differ` as a diff metadata line.
+ * Anchor to the start of a line so the same text appearing inside a patch's
+ * added/removed/context lines (which are prefixed with `+`/`-`/space) does not
+ * misclassify a text file as binary.
+ */
+const BINARY_DIFF_MARKER = /^Binary files .* differ/m;
+
 /** @param {{showWhitespace?: boolean}} [options] @returns {Array<string>} */
 const getWhitespaceDiffArgs = (options = {}) =>
   options.showWhitespace === false ? ['--ignore-all-space'] : [];
@@ -668,13 +739,13 @@ const getPatch = async (repoRoot, item, kind, options = {}) => {
             item.path,
           ]
         : ['diff', '--patch', '--no-ext-diff', ...whitespaceArgs, '--', item.path];
-  const rawPatch = await git(repoRoot, args, { env: options.env });
+  const rawPatch = await gitPatch(repoRoot, ['--literal-pathspecs', ...args], { env: options.env });
   const diffStart = item.status === 'conflicted' ? rawPatch.indexOf('diff --git ') : -1;
   const patch =
     item.status !== 'conflicted' ? rawPatch : diffStart === -1 ? '' : rawPatch.slice(diffStart);
 
   return {
-    binary: /Binary files .* differ/.test(patch),
+    binary: BINARY_DIFF_MARKER.test(patch),
     patch,
   };
 };
@@ -740,7 +811,7 @@ const getWorkingTreeContents = async (repoRoot, item, kind, options = {}) => {
     const newFile = item.summary
       ? {
           binary: false,
-          loadState: item.summary.loadState,
+          loadState: 'directory',
           summary: item.summary,
         }
       : item.directory
@@ -801,7 +872,9 @@ const createSection = async (repoRoot, item, kind, options = {}) => {
         patch: '',
         summary: createSummary('Binary file changed.', {
           canLoad: false,
+          fingerprint: getFingerprint(patch.patch),
         }),
+        reviewIdentity: patch.patch,
       };
     }
 
@@ -872,6 +945,7 @@ const gitOrEmpty = async (repoRoot, args) => {
 };
 
 module.exports = {
+  BINARY_DIFF_MARKER,
   EAGER_TEXT_FILE_LIMIT,
   IMAGE_FILE_LIMIT,
   MANUAL_TEXT_FILE_LIMIT,
@@ -889,7 +963,9 @@ module.exports = {
   getImageMimeType,
   getWhitespaceDiffArgs,
   git,
+  batchForCommandLine,
   gitBufferWithInput,
+  gitPatch,
   gitOrEmpty,
   normalizeStatus,
   parseStatus,
@@ -899,6 +975,5 @@ module.exports = {
   readIndexImageFile,
   readWorkingTreeImageFile,
   summarizeContent,
-  validateProviderPath,
   validateRepositoryPath,
 };
