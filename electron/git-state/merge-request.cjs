@@ -142,7 +142,7 @@ const glabApi = async (repoRoot, mergeRequest, args, input) => {
         );
       }
     });
-    // A command that exits early closes this pipe; its exit code explains why.
+    // A command that exits early closes this pipe, and the close handler reports why.
     child.stdin.on('error', () => {});
     child.stdin.end(input == null ? undefined : JSON.stringify(input));
   });

@@ -473,7 +473,7 @@ html[data-codiff-platform='darwin'] body[data-nkzw] {
   flex: none;
 }
 
-/* Fork: embedded reviews have no PR toolbar to center this control. */
+/* Fork: upstream centers this control only beside .ib-toolbar. */
 .review-top-bar > .review-mode-control {
   align-self: center;
 }

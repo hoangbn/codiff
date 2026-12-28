@@ -95,17 +95,19 @@ The `<scope>` segment depends on which diff you anchored against:
   - branch comparison (`codiff <branch>` — current branch vs `<branch>`): the resolved
     **`HEAD`** SHA, _not_ `<branch>`.
   - ref range (`codiff base..head` or `base...head`): the resolved SHA of `head`.
-- A branch review (`codiff <branch>`, or “All changes vs main” in the app) also
+- A branch review (`codiff <branch>`, or "All changes vs main" in the app) also
   covers uncommitted changes:
   - a file without uncommitted changes: the `HEAD` SHA above.
-  - a file with uncommitted changes, in the app and `--web`:
+  - a file with uncommitted changes, in the app, `--web`, and `--share`:
     `combined:<merge-base SHA>:<blob>`. Use the full SHAs from `git merge-base <branch> HEAD`
-    and `git hash-object -- <file>`, or the word `deleted` for a removed file. For example:
-    `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. If Git calls the change a rename, add
-    `:renamed:<old path>` after the blob; if a file became a link or a link became a file, add
-    `:type-changed`. Editing the file changes its blob, so the walkthrough has to be written again.
+    and `git hash-object -- <file>`, or `deleted` for a removed file. For a symlink, hash its
+    target instead with `printf '%s' "$(readlink -- <file>)" | git hash-object --stdin`. For
+    example: `src/app.ts:combined:<merge-base SHA>:<blob>:h1`. If Git calls the change a rename,
+    add `:renamed:<old path>` after the blob. If a file became a link or a link became a file,
+    add `:type-changed` after the blob. Editing the file changes its blob, so update its hunk
+    ids after further edits.
   - a file with uncommitted changes, in the terminal (`--tui` or `--check`): separate `HEAD`
-    SHA, `staged` and `unstaged` scopes.
+    SHA, `staged`, and `unstaged` scopes.
 
 ## Validation
 

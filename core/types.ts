@@ -4,7 +4,7 @@ export type DiffSection = {
   binary: boolean;
   /**
    * Names walkthrough hunks by the contents they describe. The first scope is
-   * canonical; the others are accepted too. Without it, hunks use the section id.
+   * canonical, and the rest are accepted as aliases. Without it, hunks use `id`.
    */
   hunkScopes?: ReadonlyArray<string>;
   id: string;

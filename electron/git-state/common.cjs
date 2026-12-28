@@ -116,7 +116,7 @@ const batchForCommandLine = (items, getPaths, maxItems = 200) => {
   const batches = [];
   let length = 0;
   for (const item of items) {
-    // Allow for `:(literal)`, quotes and the separating space.
+    // Allow for `:(literal)`, quotes, and the separating space.
     const size = getPaths(item).reduce((total, path) => total + path.length + 13, 0);
     const batch = batches.at(-1);
     if (!batch || batch.length >= maxItems || length + size > COMMAND_LINE_PATHS_LIMIT) {

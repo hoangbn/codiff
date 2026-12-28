@@ -310,7 +310,7 @@ const runGhApi = async (repoRoot, args, input) => {
       }),
     );
 
-    // A command that exits early closes this pipe; its exit code explains why.
+    // A command that exits early closes this pipe, and the close handler reports why.
     child.stdin.on('error', () => {});
     child.stdin.end(input == null ? undefined : JSON.stringify(input));
   });
@@ -925,8 +925,8 @@ const createPullRequestSection = (pullRequest, file, patch, oldFile, newFile) =>
   const attemptedContent = oldFile != null && newFile != null;
 
   const status = normalizePullRequestFileStatus(file.status);
-  // Without a recorded availability, a modification that reads empty on both
-  // sides means the content failed to load, not that both sides are empty.
+  // When `available` is omitted, a modification that reads empty on both sides
+  // means the content failed to load, not that both sides are empty.
   const contentMissing =
     (status === 'modified' || status === 'renamed') &&
     !oldFile?.file?.contents &&

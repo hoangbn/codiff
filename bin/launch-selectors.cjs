@@ -89,7 +89,6 @@ const validateReviewSelectors = ({
 const isRangeShapedName = (candidate, { base, head }, isCommit) =>
   !candidate.includes('^{/') && !candidate.includes(':/') && !isCommit(base) && !isCommit(head);
 
-/** Read a range-shaped argument as a commit expression, a range, or neither. */
 const resolveRangeCandidate = (candidate, range, isCommit) =>
   !candidate || !range
     ? {}
