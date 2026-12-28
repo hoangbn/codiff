@@ -66,6 +66,8 @@ test.each([
   'HEAD~1..HEAD^{/.. }',
   'HEAD~1..HEAD^{/.*.. .*}',
   'HEAD~1..:/feature..message',
+  'HEAD~1..:/message change',
+  'HEAD~1...:/message change',
   'HEAD~1...HEAD^{/..}',
   'HEAD~1...HEAD^{/.. }',
   'HEAD~1...HEAD^{/.*.. .*}',

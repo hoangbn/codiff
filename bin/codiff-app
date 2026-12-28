@@ -418,7 +418,12 @@ is_git_commit_ref() {
 # `base...head` (merge-base) or `base..head` (direct), matching bin/arguments.js.
 # Both ends must resolve to commits so a stray dotted argument isn't misread.
 is_git_range_ref() {
-  printf '%s' "$2" | grep -Eq '^[^.][^[:space:]]*\.\.\.?[^.][^[:space:]]*$' || return 1
+  # Endpoints such as `:/some words` contain spaces, so match only the separator.
+  case "$2" in
+    .*) return 1 ;;
+    *..*) ;;
+    *) return 1 ;;
+  esac
   range_base="${2%%..*}"
   range_head="${2#*..}"
   case "$range_head" in
@@ -746,7 +751,10 @@ if [ -n "$source_ref" ] && [ -z "$commit_ref" ] && [ -z "$branch_ref" ]; then
     *) repository_context="$PWD/$repository_context" ;;
   esac
 
-  if is_git_range_ref "$repository_context" "$source_ref"; then
+  # A commit search can contain dots, so try the whole argument as one commit first.
+  if [ "${source_ref#*..}" != "$source_ref" ] && is_git_commit_ref "$repository_context" "$source_ref"; then
+    commit_ref="$source_ref"
+  elif is_git_range_ref "$repository_context" "$source_ref"; then
     range_ref="$source_ref"
   elif is_invalid_git_range_ref "$repository_context" "$source_ref"; then
     printf '%s\n' "codiff: invalid range: $source_ref" >&2
@@ -896,10 +904,6 @@ elif [ -n "$pull_request_source" ] && [ "$walkthrough" -eq 1 ]; then
   open_codiff --walkthrough "$pull_request_source" "$repository_path"
 elif [ -n "$pull_request_source" ]; then
   open_codiff "$pull_request_source" "$repository_path"
-elif [ -n "$range_ref" ] && [ "$walkthrough" -eq 1 ]; then
-  open_codiff --walkthrough "$range_ref" "$repository_path"
-elif [ -n "$range_ref" ]; then
-  open_codiff "$range_ref" "$repository_path"
 elif [ -n "$commit_ref" ] && [ "$walkthrough" -eq 1 ]; then
   open_codiff --walkthrough --commit "$commit_ref" "$repository_path"
 elif [ -n "$commit_ref" ]; then
