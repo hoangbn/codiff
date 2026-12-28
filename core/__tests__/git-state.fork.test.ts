@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { expect, test } from 'vite-plus/test';
 import { fileHasVisibleDiff } from '../lib/diff.ts';
 import type { ReviewSource } from '../types.ts';
-import { type RepositoryState } from '../types.ts';
+import type { RepositoryState } from '../types.ts';
 import {
   type GitStateModule,
   git,

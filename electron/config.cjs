@@ -5,6 +5,7 @@ const {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   watch,
   writeFileSync,
 } = require('node:fs');
@@ -143,6 +144,16 @@ const stripTrailingCommas = (text) => {
  */
 const parseJsonc = (text) => JSON.parse(stripTrailingCommas(stripJsoncComments(text)));
 
+/** @param {unknown} value @returns {import('../core/config/types.ts').CodeThemeSetting} */
+const normalizeCodeThemeSetting = (value) => {
+  if (typeof value === 'string') return value.trim();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  return {
+    ...('light' in value && typeof value.light === 'string' && { light: value.light.trim() }),
+    ...('dark' in value && typeof value.dark === 'string' && { dark: value.dark.trim() }),
+  };
+};
+
 /** @param {unknown} theme @returns {CodiffTheme} */
 const normalizeTheme = (theme) =>
   theme === 'system' || theme === 'light' || theme === 'dark' ? theme : 'system';
@@ -151,12 +162,13 @@ const normalizeTheme = (theme) =>
 const normalizeDiffStyle = (diffStyle) =>
   diffStyle === 'split' || diffStyle === 'unified' ? diffStyle : 'split';
 
-/** @param {unknown} position @returns {'left' | 'right'} */
-const normalizeSidebarPosition = (position) => (position === 'right' ? 'right' : 'left');
-
-/** @param {unknown} backend @returns {'codex' | 'claude' | 'opencode' | 'pi'} */
+/** @param {unknown} backend @returns {'codex' | 'claude' | 'opencode' | 'pi' | 'agy'} */
 const normalizeAgentBackend = (backend) =>
-  backend === 'codex' || backend === 'claude' || backend === 'opencode' || backend === 'pi'
+  backend === 'codex' ||
+  backend === 'claude' ||
+  backend === 'opencode' ||
+  backend === 'pi' ||
+  backend === 'agy'
     ? backend
     : 'codex';
 
@@ -248,6 +260,10 @@ const mergeConfig = (raw) => {
         typeof rawKeymap.fileFilter === 'string'
           ? rawKeymap.fileFilter
           : defaults.keymap.fileFilter,
+      toggleViewed:
+        typeof rawKeymap.toggleViewed === 'string'
+          ? rawKeymap.toggleViewed
+          : defaults.keymap.toggleViewed,
       nextHunk: normalizeKeyComboBinding(rawKeymap.nextHunk, defaults.keymap.nextHunk),
       nextSearchMatch:
         typeof rawKeymap.nextSearchMatch === 'string'
@@ -268,6 +284,14 @@ const mergeConfig = (raw) => {
         typeof rawKeymap.submitComment === 'string'
           ? rawKeymap.submitComment
           : defaults.keymap.submitComment,
+      switchToInbox:
+        typeof rawKeymap.switchToInbox === 'string'
+          ? rawKeymap.switchToInbox
+          : defaults.keymap.switchToInbox,
+      switchToReview:
+        typeof rawKeymap.switchToReview === 'string'
+          ? rawKeymap.switchToReview
+          : defaults.keymap.switchToReview,
       toggleSidebar:
         typeof rawKeymap.toggleSidebar === 'string'
           ? rawKeymap.toggleSidebar
@@ -279,6 +303,14 @@ const mergeConfig = (raw) => {
     },
     settings: {
       agentBackend: normalizeAgentBackend(rawSettings.agentBackend),
+      agyModel:
+        typeof rawSettings.agyModel === 'string'
+          ? rawSettings.agyModel
+          : defaults.settings.agyModel,
+      agyReasoningEffort:
+        typeof rawSettings.agyReasoningEffort === 'string'
+          ? rawSettings.agyReasoningEffort.trim()
+          : defaults.settings.agyReasoningEffort,
       checkForUpdates:
         typeof rawSettings.checkForUpdates === 'boolean'
           ? rawSettings.checkForUpdates
@@ -289,11 +321,18 @@ const mergeConfig = (raw) => {
           : defaults.settings.claudeModel,
       codeFontFamily: normalizeCodeFontFamily(rawSettings.codeFontFamily),
       codeFontSize: normalizeCodeFontSize(rawSettings.codeFontSize),
+      codeTheme: normalizeCodeThemeSetting(rawSettings.codeTheme),
       copyCommentsOnClose:
         typeof rawSettings.copyCommentsOnClose === 'boolean'
           ? rawSettings.copyCommentsOnClose
           : defaults.settings.copyCommentsOnClose,
+      defaultView: rawSettings.defaultView === 'inbox' ? 'inbox' : defaults.settings.defaultView,
       diffStyle: normalizeDiffStyle(rawSettings.diffStyle),
+      ...(rawSettings.interface === 'tui' || rawSettings.interface === 'terminal'
+        ? { interface: 'tui' }
+        : rawSettings.interface === 'app'
+          ? { interface: 'app' }
+          : {}),
       editorCommand:
         typeof rawSettings.editorCommand === 'string'
           ? rawSettings.editorCommand
@@ -322,11 +361,14 @@ const mergeConfig = (raw) => {
         typeof rawSettings.reviewCommentsPrefix === 'string'
           ? rawSettings.reviewCommentsPrefix
           : defaults.settings.reviewCommentsPrefix,
-      sidebarPosition: normalizeSidebarPosition(rawSettings.sidebarPosition),
       showOutdated:
         typeof rawSettings.showOutdated === 'boolean'
           ? rawSettings.showOutdated
           : defaults.settings.showOutdated,
+      productionFirst:
+        typeof rawSettings.productionFirst === 'boolean'
+          ? rawSettings.productionFirst
+          : defaults.settings.productionFirst,
       showWhitespace:
         typeof rawSettings.showWhitespace === 'boolean'
           ? rawSettings.showWhitespace
@@ -359,29 +401,98 @@ const readConfig = (configDir) => {
   try {
     const text = readFileSync(configPath, 'utf8');
     const raw = parseJsonc(text);
+    rememberTerminalSettings(configPath, raw);
     return mergeConfig(raw);
   } catch {
     return createDefaultConfig();
   }
 };
 
+/** @type {Map<string, unknown>} */
+const terminalSettingsByPath = new Map();
+/** @type {Map<string, unknown>} */
+const interfaceByPath = new Map();
+
+/** @param {string} path @param {any} raw */
+const rememberTerminalSettings = (path, raw) => {
+  if (raw?.settings && Object.hasOwn(raw.settings, 'interface')) {
+    interfaceByPath.set(path, raw.settings.interface);
+  } else {
+    interfaceByPath.delete(path);
+  }
+  if (raw?.terminal && typeof raw.terminal === 'object') {
+    terminalSettingsByPath.set(path, raw.terminal);
+  } else {
+    terminalSettingsByPath.delete(path);
+  }
+};
+
+/**
+ * The terminal mode's own settings in the config file, which the app keeps as they are.
+ * A file that can't be read, such as one being edited by hand, gives the ones last read.
+ * @returns {unknown}
+ */
+const readTerminalSettings = () => {
+  const path = getConfigPath();
+  if (!existsSync(path)) {
+    terminalSettingsByPath.delete(path);
+    interfaceByPath.delete(path);
+    return undefined;
+  }
+  try {
+    rememberTerminalSettings(path, parseJsonc(readFileSync(path, 'utf8')));
+  } catch {
+    // A manual edit may be incomplete when the app saves another setting.
+  }
+  return terminalSettingsByPath.get(path);
+};
+
 /**
  * Write a config object to the config file as JSONC with a $schema reference.
  * @param {CodiffConfig} config
+ * @param {{saveInterface?: boolean}} [options]
  */
-const writeConfig = (config) => {
+const writeConfig = (config, { saveInterface = false } = {}) => {
   const configDir = getConfigDir();
   if (!existsSync(configDir)) {
     mkdirSync(configDir, { recursive: true });
   }
 
+  const terminal = readTerminalSettings();
   const output = {
     $schema: SCHEMA_URL,
     keymap: config.keymap,
-    settings: config.settings,
+    // The launcher can save its choice while this window has older settings.
+    settings: saveInterface
+      ? config.settings
+      : { ...config.settings, interface: interfaceByPath.get(getConfigPath()) },
+    ...(terminal === undefined ? {} : { terminal }),
   };
 
   writeFileSync(getConfigPath(), JSON.stringify(output, null, 2) + '\n');
+  rememberTerminalSettings(getConfigPath(), output);
+};
+
+// Other startup work can save preferences before the login-shell lookup completes.
+// Keep that first-run lookup retryable across exits until a backend has been chosen.
+const getAgentDetectionMarker = () => join(getConfigDir(), 'initial-agent-detection.pending');
+
+const finishInitialAgentDetection = () => rmSync(getAgentDetectionMarker(), { force: true });
+
+/** @param {CodiffConfig} config */
+const beginInitialAgentDetection = (config) => {
+  if (existsSync(getConfigPath())) {
+    if (!existsSync(getAgentDetectionMarker())) return false;
+    if (config.settings.agentBackend !== defaultConfigTemplate.settings.agentBackend) {
+      finishInitialAgentDetection();
+      return false;
+    }
+    return true;
+  }
+
+  mkdirSync(getConfigDir(), { recursive: true });
+  writeFileSync(getAgentDetectionMarker(), '');
+  return true;
 };
 
 /**
@@ -489,13 +600,16 @@ const configToPreferences = (config) => ({
 });
 
 module.exports = {
+  beginInitialAgentDetection,
   configToPreferences,
   createDefaultConfig,
+  finishInitialAgentDetection,
   getConfigPath,
   initConfig,
   migrateFromPreferences,
   normalizeCodeFontFamily,
   normalizeCodeFontSize,
+  parseJsonc,
   readConfig,
   watchConfig,
   writeConfig,

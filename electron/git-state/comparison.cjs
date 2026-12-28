@@ -1,6 +1,7 @@
 // @ts-check
 
 const {
+  BINARY_DIFF_MARKER,
   fileSort,
   getFingerprint,
   getWhitespaceDiffArgs,
@@ -141,8 +142,9 @@ const readComparisonPatches = async (repoRoot, newRef, oldRef, items, options) =
  * @param {import('./common.cjs').FileContentResult} newFile
  * @param {string} patch
  * @param {DiffSection['kind']} [kind]
+ * @param {string} [baseRef]
  */
-const createComparisonFile = (ref, item, oldFile, newFile, patch, kind = 'commit') => {
+const createComparisonFile = (ref, item, oldFile, newFile, patch, kind = 'commit', baseRef) => {
   const summary = summarizeContent(oldFile, newFile);
 
   return {
@@ -157,13 +159,15 @@ const createComparisonFile = (ref, item, oldFile, newFile, patch, kind = 'commit
     path: item.path,
     sections: [
       {
-        binary: summary.binary || /Binary files .* differ/.test(patch),
+        binary: summary.binary || BINARY_DIFF_MARKER.test(patch),
         id: `${item.path}:${ref}`,
         kind,
         loadState: summary.loadState,
         newFile: newFile.file,
         oldFile: oldFile.file,
         patch,
+        // A combined section's ref names only its base, so it cannot identify the current contents.
+        ...(!patch && kind === 'commit' ? { reviewIdentity: `${baseRef || ''}..${ref}` } : {}),
         summary: summary.summary,
       },
     ],
@@ -178,8 +182,9 @@ const createComparisonFile = (ref, item, oldFile, newFile, patch, kind = 'commit
  * @param {import('./common.cjs').FileContentResult} newFile
  * @param {string} patch
  * @param {ComparisonOptions} options
+ * @param {string} [baseRef]
  */
-const createComparisonFileWithOptions = (newRef, item, oldFile, newFile, patch, options) =>
+const createComparisonFileWithOptions = (newRef, item, oldFile, newFile, patch, options, baseRef) =>
   createComparisonFile(
     options.section?.ref ?? newRef,
     item,
@@ -187,6 +192,7 @@ const createComparisonFileWithOptions = (newRef, item, oldFile, newFile, patch, 
     newFile,
     patch,
     options.section?.kind,
+    baseRef,
   );
 
 /**
@@ -276,6 +282,7 @@ const readComparisonState = async ({
         newFiles.get(item.path) || createEmptyFileContent(item.path),
         patches.get(item.path) || '',
         options,
+        oldRef,
       ),
     )
     .sort(fileSort);
@@ -328,7 +335,7 @@ const readComparisonSectionContent = async (
       ? await readComparisonPatch(repoRoot, newRef, oldRef, item, options)
       : '';
 
-  return createComparisonFileWithOptions(newRef, item, oldFile, newFile, patch, options)
+  return createComparisonFileWithOptions(newRef, item, oldFile, newFile, patch, options, oldRef)
     .sections[0];
 };
 

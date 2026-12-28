@@ -2,6 +2,9 @@
 set -eu
 
 source_path="$0"
+if [ "${1:-}" = setup ] && [ -z "${CODIFF_LAUNCHER:-}" ]; then
+  export CODIFF_LAUNCHER="$0"
+fi
 
 while [ -L "$source_path" ]; do
   source_dir="$(CDPATH= cd -P "$(dirname "$source_path")" >/dev/null 2>&1 && pwd)"
@@ -14,6 +17,22 @@ while [ -L "$source_path" ]; do
 done
 
 script_dir="$(CDPATH= cd -P "$(dirname "$source_path")" >/dev/null 2>&1 && pwd)"
+# Existing Homebrew and manually installed links still point to this path.
+if [ "${CODIFF_DESKTOP_CLI:-}" != 1 ]; then
+  if [ -x "$script_dir/codiff" ]; then
+    exec "$script_dir/codiff" "$@"
+  elif [ -x "$script_dir/codiff.exe" ]; then
+    exec "$script_dir/codiff.exe" "$@"
+  elif [ -f "$script_dir/../crates/codiff/Cargo.toml" ]; then
+    # Local Inbox queries in a source checkout can skip Node once built.
+    if [ "${1:-}" = inbox ] && [ -x "$script_dir/../target/debug/codiff" ]; then
+      exec "$script_dir/../target/debug/codiff" "$@"
+    fi
+    CODIFF_APP_PATH="${CODIFF_APP_PATH-$script_dir/codiff-app}" exec node "$script_dir/codiff.js" "$@"
+  fi
+fi
+unset CODIFF_DESKTOP_CLI
+
 app_path="$(CDPATH= cd -P "$script_dir/../../../.." >/dev/null 2>&1 && pwd)"
 
 codiff_version() {
@@ -203,10 +222,16 @@ show_help() {
   printf '%s\n' "${blue_bold}Usage:${reset} ${gray}codiff [options] [<ref> | <pr> | <url>] [path]${reset}"
   printf '\n'
   printf '%s\n' "${blue_bold}Commands:${reset}"
+  printf '  %-38s%s%s%s\n' "inbox" "$gray" "Query or manage the Inbox (inbox --help)." "$reset"
   printf '  %-38s%s%s%s\n' "update" "$gray" "Update Codiff to the latest release." "$reset"
   printf '\n'
   printf '%s\n' "${blue_bold}Options:${reset}"
-  printf '  %-38s%s%s%s\n' "--agent <codex|claude|opencode|pi>" "$gray" "Override the agent backend for this session." "$reset"
+  printf '  %-38s%s%s%s\n' "--inbox, -i" "$gray" "Open the Inbox." "$reset"
+  printf '  %-38s%s%s%s\n' "--app, -a" "$gray" "Open the desktop app for this review." "$reset"
+  printf '  %-38s%s%s%s\n' "--tui, -t" "$gray" "Open the terminal for this review (--terminal also works)." "$reset"
+  printf '  %-38s%s%s%s\n' "--agent <codex|claude|opencode|pi|agy>" "$gray" "Override the agent backend for this session." "$reset"
+  printf '  %-38s%s%s%s\n' "--agy-session <id>" "$gray" "Attach Antigravity session metadata to a walkthrough." "$reset"
+  printf '  %-38s%s%s%s\n' "--remote <name>" "$gray" "Use a named Git remote for a numbered pull or merge request." "$reset"
   printf '  %-38s%s%s%s\n' "--branch <ref>" "$gray" "Review the current branch against a target branch." "$reset"
   printf '  %-38s%s%s%s\n' "--commit <ref>" "$gray" "Review a specific commit." "$reset"
   printf '  %-38s%s%s%s\n' "--capabilities" "$gray" "Print desktop-source-v1 launch capabilities, then exit." "$reset"
@@ -216,29 +241,31 @@ show_help() {
   printf '  %-38s%s%s%s\n' "--help, -h" "$gray" "Show this help message and exit." "$reset"
   printf '  %-38s%s%s%s\n' "--opencode-session <id>" "$gray" "Attach OpenCode session metadata to a walkthrough." "$reset"
   printf '  %-38s%s%s%s\n' "--pi-session <id>" "$gray" "Attach Pi session metadata to a walkthrough." "$reset"
-  printf '  %-38s%s%s%s\n' "--plan <file>" "$gray" "Edit a Markdown plan and wait until it is handed back." "$reset"
-  printf '  %-38s%s%s%s\n' "--share" "$gray" "Share a walkthrough or a --plan file, then print its URL." "$reset"
+  printf '  %-38s%s%s%s\n' "--share" "$gray" "Share a walkthrough, then print its URL." "$reset"
   printf '  %-38s%s%s%s\n' "--version, -v" "$gray" "Show version number and exit." "$reset"
   printf '  %-38s%s%s%s\n' "--walkthrough, -w" "$gray" "Start an LLM walkthrough; use HEAD when there are no local changes." "$reset"
   printf '  %-38s%s%s%s\n' "--walkthrough-context <file>" "$gray" "Seed a walkthrough with Codex conversation context JSON." "$reset"
   printf '  %-38s%s%s%s\n' "--walkthrough-file <file>" "$gray" "Open a pre-authored narrative walkthrough JSON file." "$reset"
+  printf '  %-38s%s%s%s\n' "--web" "$gray" "Serve a private local review and print its URL." "$reset"
   printf '  %-38s%s%s%s\n' "--walkthrough-guide" "$gray" "Print the narrative walkthrough authoring guide and schema, then exit." "$reset"
   printf '\n'
   printf '%s\n' "${blue_bold}Examples:${reset}"
   printf '  %-32s%s%s%s\n' "codiff" "$gray" "Review staged and unstaged changes." "$reset"
   printf '  %-32s%s%s%s\n' "codiff /path/to/repo" "$gray" "Review changes in a specific repository." "$reset"
+  printf '  %-32s%s%s%s\n' "codiff --tui [target]" "$gray" "Open a terminal review." "$reset"
   printf '  %-32s%s%s%s\n' "codiff main" "$gray" "Review the current branch against main." "$reset"
   printf '  %-32s%s%s%s\n' "codiff a1b2c3d" "$gray" "Review a specific commit." "$reset"
   printf '  %-32s%s%s%s\n' "codiff '#75'" "$gray" "Review pull request #75." "$reset"
   printf '  %-32s%s%s%s\n' "codiff pr 75" "$gray" "Review pull request #75 (alternate syntax)." "$reset"
+  printf '  %-32s%s%s%s\n' "codiff pr 75 --remote upstream" "$gray" "Review #75 on the upstream remote." "$reset"
   printf '  %-32s%s%s%s\n' "codiff pr owner:feature" "$gray" "Review the open pull request for a branch." "$reset"
   printf '  %-32s%s%s%s\n' "codiff mr 75" "$gray" "Review GitLab merge request !75." "$reset"
-  printf '  %-32s%s%s%s\n' "codiff --plan plan.md" "$gray" "Edit a plan and wait for handoff." "$reset"
-  printf '  %-32s%s%s%s\n' "codiff --plan plan.md --share" "$gray" "Share a Markdown plan." "$reset"
   printf '  %-32s%s%s%s\n' "codiff -w" "$gray" "Walk through local changes, or HEAD when clean." "$reset"
   printf '  %-32s%s%s%s\n' "codiff -w a1b2c3d" "$gray" "Walkthrough a specific commit." "$reset"
   printf '  %-32s%s%s%s\n' "codiff --share" "$gray" "Share local changes, or HEAD when clean." "$reset"
   printf '  %-32s%s%s%s\n' "codiff --share HEAD" "$gray" "Share a walkthrough for a commit." "$reset"
+  printf '  %-32s%s%s%s\n' "codiff setup rex" "$gray" "Open terminal reviews in Rex with shift+cmd+r." "$reset"
+  printf '  %-32s%s%s%s\n' "codiff setup skill" "$gray" "Install the Codiff skill for your agents." "$reset"
 }
 
 # Windows and Linux packages put the `codiff` executable next to resources/,
@@ -251,20 +278,6 @@ packaged_executable_path() {
     fi
   done
   return 1
-}
-
-# The app reports its native PID. In Git Bash that is a Windows PID, which the
-# MSYS `kill` cannot see, so ask Windows instead.
-is_process_running() {
-  kill -0 "$1" 2>/dev/null && return 0
-  case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*)
-      tasklist //FI "PID eq $1" //NH 2>/dev/null | grep -q "[[:space:]]$1[[:space:]]"
-      ;;
-    *)
-      return 1
-      ;;
-  esac
 }
 
 bundled_electron_path() {
@@ -290,21 +303,35 @@ resolve_runtime() {
 # `codiff update` checks GitHub Releases and updates this install in place.
 if [ "$#" -eq 1 ] && [ "$1" = "update" ]; then
   resolve_runtime update
-  ELECTRON_RUN_AS_NODE=1 exec "$runtime" "$script_dir/codiff.js" update
+  CODIFF_DESKTOP_CLI=1 ELECTRON_RUN_AS_NODE=1 exec "$runtime" "$script_dir/codiff.js" update
+fi
+
+# `codiff setup` runs with the bundled runtime. Rex's actions run the path this
+# launcher was run by, such as the terminal helper's link, which outlives updates.
+if [ "${1:-}" = 'setup' ]; then
+  resolve_runtime setup
+  launcher="${CODIFF_LAUNCHER:-$0}"
+  case "$launcher" in
+    */*) launcher="$(CDPATH= cd "$(dirname "$launcher")" >/dev/null 2>&1 && pwd)/$(basename "$launcher")" ;;
+    *) launcher="$(command -v "$launcher")" ;;
+  esac
+  CODIFF_DESKTOP_CLI=1 CODIFF_LAUNCHER="$launcher" ELECTRON_RUN_AS_NODE=1 exec "$runtime" "$script_dir/codiff.js" "$@"
 fi
 
 # Flags the Node entry owns: it does the work and prints the result, so this
 # helper hands the whole command line over to the bundled runtime.
 for arg in "$@"; do
   case "$arg" in
-    --share|--public|--completions|--completions=*)
+    --web|--share|--public|--completions|--completions=*)
       resolve_runtime "$arg"
-      ELECTRON_RUN_AS_NODE=1 exec "$runtime" "$script_dir/codiff.js" "$@"
+      CODIFF_DESKTOP_CLI=1 ELECTRON_RUN_AS_NODE=1 exec "$runtime" "$script_dir/codiff.js" "$@"
       ;;
   esac
 done
 
+inbox=0
 repository_path=""
+agy_session_id=""
 codex_session_id=""
 claude_session_id=""
 opencode_session_id=""
@@ -314,13 +341,15 @@ branch_ref=""
 commit_ref=""
 pull_request_source=""
 pull_request_branch=""
+review_remote=""
+expect_remote=0
+remote_given=0
 pull_request_provider=""
 source_ref=""
 range_ref=""
 walkthrough_context_path=""
 walkthrough_file_path=""
-plan_file_path=""
-plan_result_file_path=""
+expect_agy_session=0
 expect_codex_session=0
 expect_claude_session=0
 expect_opencode_session=0
@@ -335,8 +364,6 @@ provider_source_count=0
 expect_pull_request_value=0
 expect_walkthrough_context=0
 expect_walkthrough_file=0
-expect_plan_file=0
-expect_plan_result_file=0
 walkthrough=0
 
 is_commit_ref_arg() {
@@ -438,6 +465,12 @@ validate_revision_value() {
 }
 
 for arg in "$@"; do
+  if [ "$expect_agy_session" -eq 1 ]; then
+    agy_session_id="$arg"
+    expect_agy_session=0
+    continue
+  fi
+
   if [ "$expect_codex_session" -eq 1 ]; then
     codex_session_id="$arg"
     expect_codex_session=0
@@ -494,15 +527,9 @@ for arg in "$@"; do
     continue
   fi
 
-  if [ "$expect_plan_file" -eq 1 ]; then
-    plan_file_path="$arg"
-    expect_plan_file=0
-    continue
-  fi
-
-  if [ "$expect_plan_result_file" -eq 1 ]; then
-    plan_result_file_path="$arg"
-    expect_plan_result_file=0
+  if [ "$expect_remote" -eq 1 ]; then
+    review_remote="$arg"
+    expect_remote=0
     continue
   fi
 
@@ -537,6 +564,17 @@ for arg in "$@"; do
       printf '%s\n' '{"version":1,"sources":["working-tree","commit","branch-working-tree","range","pull-request"]}'
       exit 0
       ;;
+    --remote)
+      remote_given=1
+      expect_remote=1
+      ;;
+    --remote=*)
+      remote_given=1
+      review_remote="${arg#--remote=}"
+      ;;
+    --inbox|-i)
+      inbox=1
+      ;;
     --help|-h)
       show_help
       exit 0
@@ -559,6 +597,12 @@ for arg in "$@"; do
       ;;
     --walkthrough|-w)
       walkthrough=1
+      ;;
+    --agy-session)
+      expect_agy_session=1
+      ;;
+    --agy-session=*)
+      agy_session_id="${arg#--agy-session=}"
       ;;
     --codex-session)
       expect_codex_session=1
@@ -619,24 +663,6 @@ for arg in "$@"; do
       ;;
     --walkthrough-file=*)
       walkthrough_file_path="${arg#--walkthrough-file=}"
-      ;;
-    --plan)
-      expect_plan_file=1
-      ;;
-    --plan=*)
-      plan_file_path="${arg#--plan=}"
-      ;;
-    --plan-file)
-      expect_plan_file=1
-      ;;
-    --plan-file=*)
-      plan_file_path="${arg#--plan-file=}"
-      ;;
-    --plan-result-file)
-      expect_plan_result_file=1
-      ;;
-    --plan-result-file=*)
-      plan_result_file_path="${arg#--plan-result-file=}"
       ;;
     -*)
       ;;
@@ -699,7 +725,7 @@ if [ -n "$repository_path" ] && ! is_explicit_path_arg "$repository_path" &&
   { [ "${repository_path#*..}" != "$repository_path" ] || is_git_commit_ref "$PWD" "$repository_path"; }; then
   selector_count=$((selector_count + 1))
 fi
-if [ -n "$source_ref" ] && [ -z "$plan_file_path" ]; then
+if [ -n "$source_ref" ]; then
   if [ -e "$source_ref" ] && [ -z "$repository_path" ] &&
     [ "${source_ref#*..}" = "$source_ref" ] && ! is_git_commit_ref "$repository_context" "$source_ref"; then
     repository_path="$source_ref"
@@ -711,11 +737,6 @@ fi
 if [ "$selector_count" -gt 1 ]; then
   printf '%s\n' 'codiff: choose only one review source: commit, branch, range, or provider.' >&2
   exit 1
-fi
-
-if [ -n "$plan_file_path" ] && [ -n "$source_ref" ] && [ -z "$repository_path" ]; then
-  repository_path="$source_ref"
-  source_ref=""
 fi
 
 if [ -n "$source_ref" ] && [ -z "$commit_ref" ] && [ -z "$branch_ref" ]; then
@@ -766,22 +787,15 @@ if [ -n "$walkthrough_file_path" ]; then
   esac
 fi
 
-if [ -n "$plan_file_path" ]; then
-  case "$plan_file_path" in
-    /*) ;;
-    *) plan_file_path="$PWD/$plan_file_path" ;;
-  esac
-  if [ ! -f "$plan_file_path" ] || ! printf '%s' "$plan_file_path" | grep -Eiq '\.md$'; then
-    printf '%s\n' "codiff: plan file not found or not Markdown: $plan_file_path" >&2
+if [ "$remote_given" -eq 1 ]; then
+  if [ "$expect_remote" -eq 1 ] || [ -z "$review_remote" ] || ! printf '%s' "$pull_request_source" | grep -Eq '^#?[1-9][0-9]*$'; then
+    printf '%s\n' 'codiff: Use --remote <name> with a numbered pull or merge request.' >&2
     exit 1
   fi
-fi
-
-if [ -n "$plan_result_file_path" ]; then
-  case "$plan_result_file_path" in
-    /*) ;;
-    *) plan_result_file_path="$PWD/$plan_result_file_path" ;;
-  esac
+  if ! git -C "$repository_path" remote get-url -- "$review_remote" >/dev/null 2>&1; then
+    printf 'codiff: Unknown Git remote "%s".\n' "$review_remote" >&2
+    exit 1
+  fi
 fi
 
 if [ -n "$pull_request_branch" ]; then
@@ -800,16 +814,15 @@ if [ -n "$pull_request_branch" ]; then
 fi
 
 open_codiff() {
+  if [ -n "$review_remote" ]; then
+    set -- "--remote=$review_remote" "$@"
+  fi
+  if [ "$inbox" -eq 1 ]; then
+    set -- --inbox "$@"
+  fi
   # Prepend optional flags in reverse of their final order so the resulting
   # argument list reads: --codex-session --claude-session --opencode-session
-  # --agent --walkthrough-context --walkthrough-file --plan-file
-  # --plan-result-file <trailing>.
-  if [ -n "$plan_result_file_path" ]; then
-    set -- --plan-result-file "$plan_result_file_path" "$@"
-  fi
-  if [ -n "$plan_file_path" ]; then
-    set -- --plan-file "$plan_file_path" "$@"
-  fi
+  # --agent --walkthrough-context --walkthrough-file --walkthrough-result-file.
   if [ -n "$walkthrough_result_file_path" ]; then
     set -- --walkthrough-result-file "$walkthrough_result_file_path" "$@"
   fi
@@ -834,6 +847,9 @@ open_codiff() {
   if [ -n "$pi_session_id" ]; then
     set -- --pi-session "$pi_session_id" "$@"
   fi
+  if [ -n "$agy_session_id" ]; then
+    set -- --agy-session "$agy_session_id" "$@"
+  fi
 
   # There is no `open` outside macOS, so start the packaged executable directly.
   if executable_path="$(packaged_executable_path)"; then
@@ -844,6 +860,20 @@ open_codiff() {
     return 0
   fi
 
+  if [ -n "$agy_session_id" ] && [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then
+    case "$ANTIGRAVITY_APP_DATA_DIR" in
+      /*) agy_data_dir="$ANTIGRAVITY_APP_DATA_DIR" ;;
+      *) agy_data_dir="$PWD/$ANTIGRAVITY_APP_DATA_DIR" ;;
+    esac
+    set -- --agy-data-dir "$agy_data_dir" "$@"
+  fi
+  if [ -n "${CODIFF_AGY_PATH:-}" ]; then
+    case "$CODIFF_AGY_PATH" in
+      /*) agy_executable_path="$CODIFF_AGY_PATH" ;;
+      *) agy_executable_path="$PWD/$CODIFF_AGY_PATH" ;;
+    esac
+    set -- --agy-executable-path "$agy_executable_path" "$@"
+  fi
   open -n "$app_path" --args "$@"
 }
 
@@ -858,40 +888,7 @@ if [ -n "$walkthrough_file_path" ]; then
   trap 'rm -rf "$walkthrough_result_directory"' EXIT INT TERM
 fi
 
-if [ -n "$plan_file_path" ]; then
-  if [ -z "$plan_result_file_path" ]; then
-    plan_result_directory="$(mktemp -d "${TMPDIR:-/tmp}/codiff-plan-result.XXXXXX")"
-    plan_result_file_path="$plan_result_directory/result.json"
-    trap 'rm -rf "$plan_result_directory"' EXIT INT TERM
-  fi
-  open_codiff "$repository_path"
-  plan_open_attempts=0
-  plan_app_pid=""
-  while :; do
-    if [ -s "$plan_result_file_path" ]; then
-      if grep -Eq '"status"[[:space:]]*:[[:space:]]*"(done|closed)"' "$plan_result_file_path"; then
-        printf 'CODIFF_PLAN_RESULT '
-        cat "$plan_result_file_path"
-        exit 0
-      fi
-      if grep -Eq '"status"[[:space:]]*:[[:space:]]*"canceled"' "$plan_result_file_path"; then
-        exit 2
-      fi
-      if grep -Eq '"status"[[:space:]]*:[[:space:]]*"open"' "$plan_result_file_path"; then
-        plan_app_pid="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$plan_result_file_path")"
-      fi
-    fi
-    if [ -n "$plan_app_pid" ] && ! is_process_running "$plan_app_pid"; then
-      exit 2
-    fi
-    plan_open_attempts=$((plan_open_attempts + 1))
-    if [ -z "$plan_app_pid" ] && [ "$plan_open_attempts" -ge 300 ]; then
-      printf '%s\n' "codiff: the app did not open the plan within 15 seconds." >&2
-      exit 1
-    fi
-    sleep 0.05
-  done
-elif [ -n "$pull_request_source" ] && [ -n "$pull_request_provider" ] && [ "$walkthrough" -eq 1 ]; then
+if [ -n "$pull_request_source" ] && [ -n "$pull_request_provider" ] && [ "$walkthrough" -eq 1 ]; then
   open_codiff --walkthrough "$pull_request_provider" "$pull_request_source" "$repository_path"
 elif [ -n "$pull_request_source" ] && [ -n "$pull_request_provider" ]; then
   open_codiff "$pull_request_provider" "$pull_request_source" "$repository_path"

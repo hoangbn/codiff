@@ -24,6 +24,16 @@ export default defineConfig({
         new_sqlite_classes: ['VoidLiveStreamDurableObject'],
         tag: 'live-v1',
       },
+      {
+        deleted_classes: ['VoidLiveStreamDurableObject'],
+        new_sqlite_classes: ['ReviewUpdatesKindShareIdWs'],
+        tag: 'void-ws-v1',
+      },
+      {
+        deleted_classes: ['ReviewUpdatesKindShareIdWs'],
+        new_sqlite_classes: ['ReviewUpdatesShareIdWs'],
+        tag: 'void-ws-v2',
+      },
     ],
     name: 'codiff',
     observability: {
@@ -54,6 +64,12 @@ export default defineConfig({
     htmlAttrs: { lang: 'en' },
     link: [
       { href: '/icon.png', rel: 'icon' },
+      {
+        href: '/icon-dark.svg',
+        media: '(prefers-color-scheme: dark)',
+        rel: 'icon',
+        type: 'image/svg+xml',
+      },
       { href: '/apple-touch-icon.png', rel: 'apple-touch-icon' },
     ],
     meta: [

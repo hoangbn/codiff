@@ -3,7 +3,8 @@
 const { z } = require('zod');
 const { validateProviderPath } = require('./common.cjs');
 
-const shaSchema = z.string().regex(/^(?:[a-f\d]{40}|[a-f\d]{64})$/i);
+// Revisions are passed to Git, so one must never read as an option.
+const shaSchema = z.string().regex(/^[^-\s]\S*$/);
 const pathSchema = z.string().refine((path) => {
   try {
     return validateProviderPath(path) === path;
@@ -12,6 +13,7 @@ const pathSchema = z.string().refine((path) => {
   }
 }, 'Invalid repository path.');
 const repositorySchema = z.object({
+  default_branch: z.string().optional(),
   full_name: z.string().optional(),
   name: z.string().optional(),
   owner: z.object({ login: z.string().optional() }).optional(),
@@ -25,8 +27,11 @@ const githubMetadataSchema = z.object({
   base: revisionSchema.optional(),
   body: z.string().nullable().optional(),
   body_html: z.string().nullable().optional(),
-  head: revisionSchema.extend({ sha: shaSchema }),
+  changed_files: z.number().optional(),
+  head: revisionSchema.optional(),
+  merged: z.boolean().optional(),
   node_id: z.string().optional(),
+  number: z.number().optional(),
   title: z.string().optional(),
   user: z
     .object({
@@ -65,19 +70,19 @@ const gitlabMetadataSchema = z.object({
     })
     .nullable()
     .optional(),
-  sha: shaSchema,
+  sha: shaSchema.optional(),
   target_branch: z.string().min(1).optional(),
   title: z.string().optional(),
   web_url: z.url().optional(),
 });
 const gitlabDiffsSchema = z.array(
   z.object({
-    deleted_file: z.boolean(),
+    deleted_file: z.boolean().optional(),
     diff: z.string(),
-    new_file: z.boolean(),
+    new_file: z.boolean().optional(),
     new_path: pathSchema,
     old_path: pathSchema,
-    renamed_file: z.boolean(),
+    renamed_file: z.boolean().optional(),
   }),
 );
 const snapshotSchema = z.object({

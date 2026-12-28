@@ -1,5 +1,5 @@
 import { expect, test } from 'vite-plus/test';
-import { type ReviewComment } from '../lib/app-types.ts';
+import type { ReviewComment } from '../lib/app-types.ts';
 import {
   findReusableReviewCommentDraft,
   getPendingPullRequestReviewComments,
@@ -10,7 +10,7 @@ import {
   toSubmittedReviewComment,
   toPullRequestReviewComment,
 } from '../lib/review-comments.ts';
-import { createPullRequestState } from './helpers/review-comments.ts';
+import type { RepositoryState } from '../types.ts';
 
 const createReviewComment = (overrides: Partial<ReviewComment>): ReviewComment => ({
   body: 'A comment.',
@@ -20,6 +20,51 @@ const createReviewComment = (overrides: Partial<ReviewComment>): ReviewComment =
   sectionId: 'src/a.ts:pull-request:1',
   side: 'additions',
   ...overrides,
+});
+
+const createPullRequestState = (): RepositoryState => ({
+  branch: null,
+  files: [
+    {
+      fingerprint: 'fingerprint',
+      path: 'src/a.ts',
+      sections: [
+        {
+          binary: false,
+          id: 'src/a.ts:pull-request:1',
+          kind: 'pull-request',
+          patch: '',
+        },
+      ],
+      status: 'modified',
+    },
+  ],
+  generatedAt: 0,
+  launchPath: '/repo',
+  reviewComments: [
+    {
+      author: { login: 'reviewer' },
+      body: 'Outdated comment.',
+      filePath: 'src/a.ts',
+      id: 'github:1',
+      isOutdated: true,
+      lineNumber: 5,
+      side: 'additions',
+    },
+    {
+      author: { login: 'reviewer' },
+      body: 'Current comment.',
+      filePath: 'src/a.ts',
+      id: 'github:2',
+      lineNumber: 6,
+      side: 'additions',
+    },
+  ],
+  root: '/repo',
+  source: {
+    type: 'pull-request',
+    url: 'https://github.com/nkzw-tech/codiff/pull/1',
+  },
 });
 
 test('getReviewCommentsFromState carries the outdated flag through to review comments', () => {

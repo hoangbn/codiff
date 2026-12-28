@@ -1,0 +1,19 @@
+.ib-settings .shortcuts-help-grid {
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.ib-settings .shortcuts-help-group:first-child {
+  grid-row: auto;
+}
+
+@media (max-width: 580px) {
+  .ib-settings .shortcuts-help-row {
+    gap: 8px;
+  }
+}
+@media (max-width: 400px) {
+  .ib-settings .nkzw-settings > nav svg {
+    display: none;
+  }
+}

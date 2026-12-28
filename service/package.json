@@ -1,6 +1,6 @@
 {
   "name": "@nkzw/codiff-service",
-  "version": "1.20.1",
+  "version": "2.6.0",
   "description": "Provider-neutral Codiff sharing service.",
   "license": "MIT",
   "author": {
@@ -14,12 +14,18 @@
   },
   "files": [
     "dist",
-    "*.ts",
-    "*.tsx"
+    "api.ts",
+    "db.ts",
+    "fate.ts",
+    "index.ts",
+    "react.tsx",
+    "schema.ts",
+    "upload-intent.ts",
+    "views.ts"
   ],
   "type": "module",
   "main": "./dist/index.mjs",
-  "types": "./dist/index.d.ts",
+  "types": "./index.ts",
   "exports": {
     ".": {
       "types": "./index.ts",
@@ -63,12 +69,12 @@
     }
   },
   "scripts": {
-    "build": "rm -rf dist && vp pack -d dist --target=node24 index.ts api.ts db.ts fate.ts react.tsx schema.ts upload-intent.ts views.ts",
+    "build": "vp pack -d dist --target=node24 index.ts api.ts db.ts fate.ts react.tsx schema.ts upload-intent.ts views.ts",
     "typecheck": "vp exec tsc --noEmit -p ../tsconfig.json"
   },
   "dependencies": {
     "@nkzw/codiff-core": "workspace:*",
-    "@nkzw/fate": "^2.2.4",
+    "@nkzw/fate": "^3.5.0",
     "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   },

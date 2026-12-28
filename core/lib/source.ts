@@ -1,6 +1,5 @@
 import type { ReviewSource } from '../types.ts';
 import type { RepositoryLoadError } from './app-types.ts';
-import { abbreviateHomePath } from './files.ts';
 
 const rangeLabel = (source: Extract<ReviewSource, { type: 'range' }>) =>
   `${source.base}${source.symmetric ? '...' : '..'}${source.head}`;
@@ -85,7 +84,7 @@ export const getSourceKey = (source: ReviewSource) =>
         : source.type === 'branch'
           ? `branch:${source.ref}`
           : source.type === 'range'
-            ? `range:${rangeLabel(source)}`
+            ? `range:${rangeLabel(source)}${source.resolved ? `:${source.resolved.oldRef}:${source.resolved.newRef}` : ''}`
             : source.type === 'pull-request'
               ? `pull-request:${source.provider ?? ''}:${source.host ?? ''}:${source.projectPath ?? `${source.owner ?? ''}/${source.repo ?? ''}`}#${source.number ?? source.url}`
               : 'working-tree';
@@ -95,6 +94,17 @@ const getErrorMessage = (error: unknown) =>
 
 export const getRepositoryLoadError = (error: unknown): RepositoryLoadError => {
   const message = getErrorMessage(error);
+  const missing = message.match(
+    /(?:^|Error: )(PR #([1-9]\d*) not found on ([a-z\d-]+\/[\w.-]+))$/i,
+  );
+  if (missing) {
+    return {
+      kind: 'missing-pr',
+      message: missing[1],
+      number: Number(missing[2]),
+      url: `https://github.com/${missing[3]}/pull/${missing[2]}`,
+    };
+  }
   return /not a git repository/i.test(message)
     ? {
         kind: 'not-a-repository',
@@ -135,7 +145,9 @@ export const getRefreshSource = (source: ReviewSource): ReviewSource =>
         ref: source.ref,
         type: 'branch-working-tree',
       }
-    : source;
+    : source.type === 'range' && source.resolved
+      ? { base: source.base, head: source.head, symmetric: source.symmetric, type: source.type }
+      : source;
 
 export const supportsLazyDiffContent = (source: ReviewSource) =>
   getSourceCapabilities(source).lazyDiffContent;
@@ -155,11 +167,11 @@ export const getEmptySourceTitle = (source: ReviewSource) =>
 export const getEmptySourceDetail = (
   source: ReviewSource,
   root: string,
-): { kind: 'code' | 'text'; text: string; title?: string } =>
+): { kind: 'path'; path: string } | { kind: 'text'; text: string } =>
   source.type === 'commit'
     ? { kind: 'text', text: getShortRef(source.ref) }
     : source.type === 'branch' ||
         source.type === 'branch-diff' ||
         source.type === 'branch-working-tree'
       ? { kind: 'text', text: source.ref }
-      : { kind: 'code', text: abbreviateHomePath(root), title: root };
+      : { kind: 'path', path: root };

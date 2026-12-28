@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from 'vite-plus/test';
 import { getGitTestEnvironment } from '../../core/__tests__/helpers/git.ts';
@@ -20,8 +20,6 @@ const { getCommandLineLaunchOptions, getCommandLineRepositoryPath, getInitialRep
     ) => {
       applyUpdate?: boolean;
       codexSessionId?: string;
-      planFile?: string;
-      planResultFile?: string;
       repositoryPathProvided: boolean;
       source?:
         | { ref: string; type: 'branch-working-tree' }
@@ -36,8 +34,6 @@ const { getCommandLineLaunchOptions, getCommandLineRepositoryPath, getInitialRep
       launchPath: string,
       launchOptions: {
         codexSessionId?: string;
-        planFile?: string;
-        planResultFile?: string;
         repositoryPathProvided: boolean;
         source?:
           | { ref: string; type: 'branch-working-tree' }
@@ -77,6 +73,51 @@ test('parses the apply-update launch flag', () => {
   expect(getCommandLineLaunchOptions(['codiff', '/repo']).applyUpdate).toBeUndefined();
 });
 
+test('parses the Antigravity agent override and session id', () => {
+  expect(
+    readCommandLine([
+      'codiff',
+      '--agent',
+      'agy',
+      '--agy-session',
+      '1e807545-aa93-4558-bb39-4014af89e368',
+      '/repo',
+    ]),
+  ).toMatchObject({
+    launchOptions: {
+      agentBackend: 'agy',
+      agySessionId: '1e807545-aa93-4558-bb39-4014af89e368',
+      repositoryPathProvided: true,
+    },
+  });
+});
+
+test('captures the invoking Antigravity data directory for a second instance', () => {
+  using _env = createTemporaryEnvironment({
+    ANTIGRAVITY_APP_DATA_DIR: '/custom/profile',
+    CODIFF_AGY_PATH: 'env bin/agy',
+    CODIFF_AGY_SESSION_ID: '1e807545-aa93-4558-bb39-4014af89e368',
+  });
+  expect(getCommandLineLaunchOptions(process.argv)).toMatchObject({
+    agyDataDir: resolve('/custom/profile'),
+    agyExecutablePath: resolve('env bin/agy'),
+  });
+  expect(
+    getCommandLineLaunchOptions([
+      'codiff',
+      '--agy-session',
+      'id',
+      '--agy-data-dir',
+      'profile',
+      '--agy-executable-path',
+      '/bin/agy',
+    ]),
+  ).toMatchObject({
+    agyDataDir: resolve('profile'),
+    agyExecutablePath: resolve('/bin/agy'),
+  });
+});
+
 test('parses the OpenCode agent override', () => {
   expect(
     readCommandLine([
@@ -96,30 +137,6 @@ test('parses the OpenCode agent override', () => {
   });
 });
 
-test('plan command lines do not inspect Git refs', { concurrent: false }, async () => {
-  await using directory = await createTemporaryDirectory('codiff-plan-command-line-');
-  const fakeBin = join(directory.path, 'bin');
-  const gitMarker = join(directory.path, 'git-invoked');
-  const planFile = join(directory.path, 'plan.md');
-  await using _environment = createTemporaryEnvironment({
-    PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-  });
-
-  await mkdir(fakeBin);
-  await writeFile(planFile, '# Plan\n');
-  await writeFile(join(fakeBin, 'git'), `#!/bin/sh\nprintf invoked > "${gitMarker}"\nexit 99\n`);
-  await chmod(join(fakeBin, 'git'), 0o755);
-
-  expect(readCommandLine(['codiff', '--plan-file', planFile, 'workspace'])).toMatchObject({
-    launchOptions: {
-      planFile,
-      repositoryPathProvided: true,
-    },
-    repositoryPath: 'workspace',
-  });
-  expect(await readFile(gitMarker, 'utf8').catch(() => null)).toBeNull();
-});
-
 test('parses commit and walkthrough command-line options', () => {
   expect(readCommandLine(['codiff', '--walkthrough', '--commit', 'HEAD', '/repo'])).toEqual({
     launchOptions: {
@@ -131,27 +148,6 @@ test('parses commit and walkthrough command-line options', () => {
       walkthrough: true,
     },
     pullRequestNumber: null,
-    repositoryPath: '/repo',
-  });
-});
-
-test('parses plan handoff command-line options', () => {
-  expect(
-    readCommandLine([
-      'codiff',
-      '--plan-file',
-      '/tmp/plan.md',
-      '--plan-result-file',
-      '/tmp/result.json',
-      '/repo',
-    ]),
-  ).toMatchObject({
-    launchOptions: {
-      planFile: '/tmp/plan.md',
-      planResultFile: '/tmp/result.json',
-      repositoryPathProvided: true,
-      walkthrough: false,
-    },
     repositoryPath: '/repo',
   });
 });
@@ -432,6 +428,24 @@ test('resolves GitHub and GitLab review markers through repository remotes', asy
     'ssh://git@gitlab.example.com/group/subgroup/project.git',
   ]);
 
+  await git(githubRepo, ['remote', 'add', 'upstream', 'git@github.com:parent/codiff.git']);
+  expect(
+    getCommandLineLaunchOptions(['codiff', 'pr', '12', '--remote=upstream', githubRepo]).source,
+  ).toEqual({
+    provider: 'github',
+    type: 'pull-request',
+    url: 'https://github.com/parent/codiff/pull/12',
+  });
+  expect(() =>
+    getCommandLineLaunchOptions(['codiff', 'pr', '12', '--remote', 'unknown', githubRepo]),
+  ).toThrow('unknown');
+  expect(getCommandLineLaunchOptions(['codiff', 'pr', '12', githubRepo])).toHaveProperty(
+    'reviewByNumber',
+    true,
+  );
+  expect(
+    getCommandLineLaunchOptions(['codiff', 'pr', '12', '--remote', 'origin', githubRepo]),
+  ).not.toHaveProperty('reviewByNumber');
   expect(getCommandLineLaunchOptions(['codiff', 'pr', '12', githubRepo]).source).toEqual({
     provider: 'github',
     type: 'pull-request',
@@ -518,20 +532,37 @@ test('does not restore over explicit launch intent', async () => {
     ),
   ).toBe('/fallback');
   expect(
-    getInitialRepositoryPath(
-      '/fallback',
-      {
-        planFile: '/tmp/plan.md',
-        repositoryPathProvided: false,
-        walkthrough: false,
-      },
-      directory.path,
-      {},
-    ),
-  ).toBe('/fallback');
-  expect(
     getInitialRepositoryPath('/fallback', defaultLaunchOptions, directory.path, {
       CODIFF_REPOSITORY_PATH: '/explicit',
     }),
   ).toBe('/fallback');
+});
+
+test('reads base...head and base..head positionals as a range source', async () => {
+  await using directory = await createTemporaryDirectory('codiff-range-');
+
+  await git(directory.path, ['init']);
+  await git(directory.path, ['commit', '--allow-empty', '-m', 'first']);
+  await git(directory.path, ['branch', 'base']);
+  await git(directory.path, ['commit', '--allow-empty', '-m', 'second']);
+  await git(directory.path, ['branch', 'head']);
+
+  expect(readCommandLine(['codiff', 'base...head', directory.path]).launchOptions.source).toEqual({
+    base: 'base',
+    head: 'head',
+    symmetric: true,
+    type: 'range',
+  });
+
+  expect(readCommandLine(['codiff', 'base..head', directory.path]).launchOptions.source).toEqual({
+    base: 'base',
+    head: 'head',
+    symmetric: false,
+    type: 'range',
+  });
+
+  // A range whose ends don't resolve is not treated as a source.
+  expect(
+    readCommandLine(['codiff', 'nope...nada', directory.path]).launchOptions.source,
+  ).toBeUndefined();
 });

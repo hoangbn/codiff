@@ -2,9 +2,10 @@
  * @vitest-environment jsdom
  */
 
+import type { Editor } from '@tiptap/core';
 import { act } from 'react';
 import { expect, test, vi } from 'vite-plus/test';
-import { MarkdownEditor } from '../app/components/LazyMarkdownEditor.tsx';
+import { CommentMarkdown, MarkdownEditor } from '../app/components/LazyMarkdownEditor.tsx';
 import {
   extractFencedCodeBlocks,
   normalizeReadOnlyMarkdownValue,
@@ -14,15 +15,11 @@ import { MarkdownImageSourceProvider } from '../lib/markdownImageSource.ts';
 import { renderReact, waitFor } from './helpers/react.tsx';
 
 const mermaid = vi.hoisted(() => ({
-  initialize: vi.fn(),
-  mermaidAPI: {
-    defaultConfig: { secure: [] },
-    getDiagramFromText: vi.fn(async () => ({ db: {} })),
-    reset: vi.fn(),
-  },
   render: vi.fn(async (id: string, code: string) => ({
     diagramType: 'flowchart',
+    height: 100,
     svg: `<svg id="${id}" viewBox="0 0 200 100"><text>${code}</text></svg>`,
+    width: 200,
   })),
 }));
 
@@ -193,7 +190,9 @@ test('ReadOnlyMarkdownView does not render empty paragraph break blocks', async 
   });
   expect(
     [
-      ...view.container.querySelectorAll<HTMLElement>('[data-mdx-comment-block-type="paragraph"]'),
+      ...view.container.querySelectorAll<HTMLElement>(
+        '[data-markdown-comment-block-type="paragraph"]',
+      ),
     ].some((paragraph) => !paragraph.textContent?.trim() && paragraph.querySelector('br')),
   ).toBe(false);
 });
@@ -259,7 +258,7 @@ test('ReadOnlyMarkdownView renders mermaid fences as diagram images', async () =
     expect(image?.getAttribute('width')).toBe('200');
     expect(image?.getAttribute('height')).toBe('100');
   });
-  expect(view.container.querySelector('.cm-content')?.textContent).toContain('const a = 1;');
+  expect(view.container.querySelector('pre code')?.textContent).toContain('const a = 1;');
   expect(view.container.textContent).not.toContain('flowchart TD');
 });
 
@@ -297,7 +296,7 @@ test('ReadOnlyMarkdownView shows the code and an error note when a diagram fails
       'Unable to render Mermaid diagram',
     );
   });
-  expect(view.container.querySelector('.cm-content')?.textContent).toContain('broken-->');
+  expect(view.container.querySelector('pre code')?.textContent).toContain('broken-->');
   expect(view.container.querySelector('img.codiff-mermaid-diagram')).toBe(null);
   expect(view.container.querySelector('.codiff-mermaid-control')).toBe(null);
 });
@@ -312,7 +311,7 @@ test('ReadOnlyMarkdownView falls back to source when the SVG image cannot be dec
       'Unable to render Mermaid diagram',
     );
   });
-  expect(view.container.querySelector('.cm-content')?.textContent).toContain('decode-->failure');
+  expect(view.container.querySelector('pre code')?.textContent).toContain('decode-->failure');
   expect(view.container.querySelector('img.codiff-mermaid-diagram')).toBe(null);
 
   // A cached result must not replace the fallback, and another diagram must still work.
@@ -330,6 +329,75 @@ test('ReadOnlyMarkdownView falls back to source when the SVG image cannot be dec
   expect(view.container.querySelector('.codiff-mermaid-error')).toBe(null);
 });
 
+test('GitHub editors expand emoji aliases in prose and keep code and unknown names literal', async () => {
+  const onChange = vi.fn();
+  await using view = await renderReact(
+    <MarkdownEditor emojiShortcodes onChange={onChange} value="Looks good :+1" />,
+  );
+  const editor = () =>
+    view.container.querySelector<HTMLElement & { editor: Editor }>('[role="textbox"]')!.editor;
+  await waitFor(() => expect(editor()).toBeTruthy());
+  await act(async () => {
+    editor().commands.setTextSelection(editor().state.doc.content.size - 1);
+    editor().commands.insertContent(':', { applyInputRules: true });
+  });
+  await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('Looks good 👍'));
+  await act(async () => {
+    editor().commands.selectAll();
+    const text = '**:tada:** :not_an_emoji: `:rocket:`\n\n```\n:+1:\n```';
+    const paste = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
+      clipboardData: { files: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    editor().view.dom.dispatchEvent(paste);
+  });
+  expect(editor().getText()).toContain('🎉 :not_an_emoji: :rocket:');
+  expect(view.container.querySelector('pre code')?.textContent).toBe(':+1:');
+});
+
+test('GitHub emoji suggestions support keyboard selection, cancellation and aliases', async () => {
+  const onChange = vi.fn();
+  await using view = await renderReact(
+    <MarkdownEditor emojiShortcodes onChange={onChange} value=":tada: `:rocket:` " />,
+  );
+  const textbox = () =>
+    view.container.querySelector<HTMLElement & { editor: Editor }>('[role="textbox"]')!;
+  await waitFor(() => expect(textbox()?.editor).toBeTruthy());
+  const editor = textbox().editor;
+  const type = async (text: string) =>
+    act(async () => {
+      editor.commands.insertContent(text);
+    });
+  const key = async (key: string) =>
+    act(async () => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key });
+      textbox().dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(true);
+    });
+  const selected = () =>
+    document.getElementById(textbox().getAttribute('aria-activedescendant') ?? '')?.textContent;
+  expect(editor.getText()).toContain('🎉 :rocket:');
+  await act(async () => {
+    editor.view.focus();
+    editor.commands.setTextSelection(1);
+  });
+  await type(':+1');
+  expect(selected()).toContain(':+1:');
+  await key('Enter');
+  expect(editor.getText()).toMatch(/^👍/);
+  await type(' :');
+  await key('ArrowDown');
+  expect(selected()).toContain(':-1:');
+  await key('Tab');
+  expect(editor.getText()).toMatch(/^👍 👎/);
+  await type(' :shi');
+  await key('Escape');
+  expect(selected()).toBeUndefined();
+  expect(editor.getText()).toContain(':shi');
+  await type('pit:');
+  expect(view.container.querySelector('.codiff-emoji-image')?.textContent).toBe(':shipit:');
+  expect(onChange.mock.calls.at(-1)?.[0]).toContain(':shipit:');
+});
+
 test('editable Markdown editors keep mermaid fences as code', async () => {
   mermaid.render.mockClear();
 
@@ -342,7 +410,7 @@ test('editable Markdown editors keep mermaid fences as code', async () => {
   );
 
   await waitFor(() => {
-    expect(view.container.querySelector('.cm-content')?.textContent).toContain('editable-->code');
+    expect(view.container.querySelector('pre code')?.textContent).toContain('editable-->code');
   });
   expect(view.container.querySelector('img.codiff-mermaid-diagram')).toBe(null);
   expect(mermaid.render).not.toHaveBeenCalled();
@@ -456,7 +524,7 @@ test('diagrams copy their Mermaid code and toggle to the source', async () => {
 
   await click(getButton(container, 'Show source'));
   await waitFor(() => {
-    expect(container.querySelector('.codiff-mermaid-source .cm-content')?.textContent).toContain(
+    expect(container.querySelector('.codiff-mermaid-source pre code')?.textContent).toContain(
       'copy-->source',
     );
   });
@@ -466,4 +534,74 @@ test('diagrams copy their Mermaid code and toggle to the source', async () => {
   await click(getButton(container, 'Show diagram'));
   expect(container.querySelector('img.codiff-mermaid-diagram')).not.toBe(null);
   expect(container.querySelector('.codiff-mermaid-source')).toBe(null);
+});
+
+test('previews hide Markdown definitions, resolve references and keep literal examples intact', async () => {
+  const value = [
+    '[cloudflare-bot-data]: #eyJ9',
+    '',
+    'See [deployment][preview].',
+    '',
+    '[preview]: https://example.com/preview',
+    '',
+    '    [cloudflare-bot-data]: #literal',
+  ].join('\n');
+  await using preview = await renderReact(
+    <ReadOnlyMarkdownView ariaLabel="Preview" className="preview" value={value} />,
+  );
+  await waitFor(() =>
+    expect(preview.container.querySelector('a')?.getAttribute('href')).toBe(
+      'https://example.com/preview',
+    ),
+  );
+  expect(preview.container.textContent).not.toContain('#eyJ9');
+  expect(preview.container.textContent).toContain('[cloudflare-bot-data]: #literal');
+  expect(preview.container.querySelector('.codiff-markdown-source')).toBeNull();
+  await using editor = await renderReact(<MarkdownEditor ariaLabel="Draft" value={value} />);
+  await waitFor(() =>
+    expect(editor.container.textContent).toContain('[cloudflare-bot-data]: #eyJ9'),
+  );
+});
+
+test('read-only source blocks do not become draggable node selections', async () => {
+  await using preview = await renderReact(
+    <ReadOnlyMarkdownView
+      ariaLabel="Preview"
+      className="preview"
+      value={'---\ntitle: Example\n---\n\nBody'}
+    />,
+  );
+  await waitFor(() =>
+    expect(preview.container.querySelector('.codiff-markdown-source')).not.toBeNull(),
+  );
+  const node = preview.container.querySelector<HTMLElement>('.codiff-markdown-source')!;
+  expect(node.draggable).toBe(false);
+  expect(node.classList.contains('ProseMirror-selectednode')).toBe(false);
+});
+
+test('static comments retain GitHub formatting, read-only tasks, links and emoji', async () => {
+  const resolveSource = vi.fn((src: string) => src);
+  const comment = (value: string) => (
+    <MarkdownImageSourceProvider value={resolveSource}>
+      <CommentMarkdown ariaLabel="Comment" value={value} />
+    </MarkdownImageSourceProvider>
+  );
+  await using view = await renderReact(
+    comment(
+      '[See **this**](https://github.com) :+1: `:+1:`\n\n- [x] Done\n\n<!-- hidden -->\n\n| A |\n| - |\n| B |',
+    ),
+  );
+  const { container } = view;
+  await waitFor(() => expect(container.querySelector('a strong')?.textContent).toBe('this'));
+  expect(container.querySelector('a')?.target).toBe('_blank');
+  expect(container.textContent).toContain('👍 :+1:');
+  expect(container.textContent).not.toContain('hidden');
+  expect(container.querySelector('input:disabled:checked')).toBeTruthy();
+  expect(container.querySelector('td')?.textContent).toBe('B');
+  expect(container.querySelector('.ProseMirror')).toBeNull();
+  await view.rerender(comment('![Graph](https://example.org/graph.png) :shipit:'));
+  await waitFor(() => expect(resolveSource).toHaveBeenCalledWith('https://example.org/graph.png'));
+  expect(container.querySelector('.codiff-emoji-image')).toBeTruthy();
+  await view.rerender(comment('**Updated**'));
+  expect(container.querySelector('strong')?.textContent).toBe('Updated');
 });

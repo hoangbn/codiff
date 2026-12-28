@@ -1,36 +1,46 @@
-import { useEffect, useRef } from 'react';
+import { Button, SegmentedControl } from '@nkzw/design';
+import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
+import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
+import { GitPullRequestIcon } from '@phosphor-icons/react/GitPullRequest';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { matchesShortcut } from '../../config/keymap.ts';
 import type { CodiffKeymap } from '../../config/types.ts';
 import type { SidebarMode, WalkthroughError } from '../../lib/app-types.ts';
 import { isNativeInputTarget } from '../../lib/keyboard.ts';
 import type { ChangedFile, HistoryEntry, NarrativeWalkthrough, ReviewSource } from '../../types.ts';
-import { Button } from './Button.tsx';
 import { DiffSummaryFooter } from './DiffSummaryFooter.tsx';
 import { ReviewFileTree } from './FileTree.tsx';
 import { HistorySidebar } from './HistorySidebar.tsx';
+import { SidebarSearch } from './SidebarSearch.tsx';
 import { NarrativeSidebar } from './walkthrough/NarrativeSidebar.tsx';
 import type { NarrativeNavigation } from './walkthrough/useNarrativeNavigation.ts';
 import { WalkthroughProgress } from './walkthrough/WalkthroughProgress.tsx';
 
 export function Sidebar({
   commitFiles,
-  commitViewOpen,
   currentSource,
   files,
+  findings,
   historyEntries,
   historyHasMore,
+  historyListRef,
   historyLoading,
   historySource,
+  historyTabs,
   keymap,
   mode,
   narrativeNavigation,
   narrativeWalkthrough,
+  nextUnviewed,
   onActivatePath,
   onLoadMoreHistory,
+  onRetryWalkthrough,
   onSearchQueryChange,
   onSelectSource,
   onShareWalkthrough,
-  onToggleCommitView,
+  onSort,
+  productionFirst,
+
   reloadDeltaPaths,
   searchQuery,
   selectedPath,
@@ -43,23 +53,34 @@ export function Sidebar({
   walkthroughProgress,
 }: {
   commitFiles: ReadonlyArray<ChangedFile>;
-  commitViewOpen: boolean;
   currentSource: ReviewSource;
   files: ReadonlyArray<ChangedFile>;
+  findings?: ReactNode;
   historyEntries: ReadonlyArray<HistoryEntry>;
   historyHasMore: boolean;
+  historyListRef: RefObject<HTMLDivElement | null>;
   historyLoading: boolean;
   historySource: ReviewSource | null;
+  historyTabs?: {
+    disabled: boolean;
+    error: string | null;
+    onSwitch: () => void;
+    pullRequest: Extract<ReviewSource, { type: 'pull-request' }>;
+  };
   keymap: CodiffKeymap;
   mode: SidebarMode;
   narrativeNavigation: NarrativeNavigation;
   narrativeWalkthrough: NarrativeWalkthrough | null;
+  nextUnviewed: string | null;
   onActivatePath: (path: string) => void;
   onLoadMoreHistory: () => void;
+  onRetryWalkthrough?: () => void;
   onSearchQueryChange: (query: string) => void;
   onSelectSource: (source: ReviewSource) => void;
   onShareWalkthrough?: () => void;
-  onToggleCommitView: () => void;
+  onSort: (value: boolean) => void;
+  productionFirst: boolean;
+
   reloadDeltaPaths: ReadonlySet<string>;
   searchQuery: string;
   selectedPath: string | null;
@@ -76,15 +97,16 @@ export function Sidebar({
   };
 }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const showCommitButton =
-    !summaryLoading &&
-    mode === 'tree' &&
-    currentSource.type === 'working-tree' &&
-    commitFiles.length > 0;
-
+  const count = files.filter((file) => viewed[file.path] === file.fingerprint).length;
+  const total = narrativeNavigation.walkthroughView?.sequence.length ?? 0;
+  const step = narrativeNavigation.mode === 'support' ? total : narrativeNavigation.index + 1;
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isNativeInputTarget(event.target) && matchesShortcut(event, keymap, 'fileFilter')) {
+      if (
+        searchInputRef.current &&
+        !isNativeInputTarget(event.target) &&
+        matchesShortcut(event, keymap, 'fileFilter')
+      ) {
         event.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -97,31 +119,79 @@ export function Sidebar({
 
   return (
     <>
-      <div className="sidebar-search-row">
-        <input
-          aria-label="Filter changed files"
-          className="sidebar-search"
-          onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+      {mode === 'history' && historyTabs && (
+        <>
+          <SegmentedControl
+            className="history-tabs"
+            disabled={historyTabs.disabled}
+            label="History source"
+            onChange={historyTabs.onSwitch}
+            options={[
+              {
+                label: (
+                  <>
+                    <GitPullRequestIcon size={14} />
+                    {historyTabs.pullRequest.provider === 'gitlab' ? 'MR !' : 'PR #'}
+                    {historyTabs.pullRequest.number}
+                  </>
+                ),
+                value: 'review',
+              },
+              {
+                label: (
+                  <>
+                    <GitBranchIcon size={14} />
+                    Local history
+                  </>
+                ),
+                value: 'local',
+              },
+            ]}
+            value={historySource?.type === 'pull-request' ? 'review' : 'local'}
+          />
+          {historyTabs.error && (
+            <div className="history-error" role="alert">
+              {historyTabs.error}
+            </div>
+          )}
+        </>
+      )}
+      {mode === 'walkthrough' ? (
+        total > 0 && (
+          <div className="sidebar-progress">
+            Step {step} of {total}
+            <meter aria-label="Walkthrough progress" max={total} value={step} />
+          </div>
+        )
+      ) : (
+        <SidebarSearch
+          keymap={keymap}
+          label={mode === 'history' ? 'Filter history' : 'Filter changed files'}
+          onChange={onSearchQueryChange}
+          onSort={mode === 'tree' ? onSort : undefined}
           placeholder={mode === 'history' ? 'Filter history' : 'Filter files'}
+          productionFirst={productionFirst}
           ref={searchInputRef}
-          spellCheck={false}
-          type="search"
           value={searchQuery}
         />
-      </div>
+      )}
+      {mode !== 'history' && findings}
       {mode === 'history' ? (
         <HistorySidebar
           currentSource={currentSource}
           entries={historyEntries}
           hasMore={historyHasMore}
           historySource={historySource}
+          listRef={historyListRef}
           loading={historyLoading}
           onLoadMore={onLoadMoreHistory}
           onSelectSource={onSelectSource}
           searchQuery={searchQuery}
+          showPullRequestWorkingTree={!historyTabs}
         />
       ) : mode === 'walkthrough' && narrativeWalkthrough ? (
         <NarrativeSidebar
+          allowCommit={!window.codiff?.webPanel}
           files={commitFiles}
           navigation={narrativeNavigation}
           onShareWalkthrough={onShareWalkthrough}
@@ -145,6 +215,11 @@ export function Sidebar({
             <div className="sidebar-walkthrough-status" title={walkthroughError.reason}>
               <strong>Walkthrough unavailable</strong>
               <span>{walkthroughError.reason}</span>
+              {onRetryWalkthrough && (
+                <Button onClick={onRetryWalkthrough} size="small" type="button">
+                  Retry Walkthrough
+                </Button>
+              )}
             </div>
           ) : null}
         </>
@@ -152,6 +227,7 @@ export function Sidebar({
         <ReviewFileTree
           files={files}
           onActivatePath={onActivatePath}
+          productionFirst={productionFirst}
           reloadDeltaPaths={reloadDeltaPaths}
           scrollSelectedPathIntoView
           selectedPath={selectedPath}
@@ -159,22 +235,26 @@ export function Sidebar({
           viewed={viewed}
         />
       )}
+      {mode === 'tree' && !summaryLoading && files.length > 0 && (
+        <div className="sidebar-progress review-progress">
+          <div>
+            <span>
+              {count} of {files.length} viewed
+            </span>
+            {nextUnviewed && (
+              <button onClick={() => onActivatePath(nextUnviewed)} type="button">
+                Next unviewed <ArrowDownIcon size={12} />
+              </button>
+            )}
+          </div>
+          <meter aria-label="Viewed files" max={files.length} value={count} />
+        </div>
+      )}
       <DiffSummaryFooter
         files={mode === 'history' ? commitFiles : files}
         loading={summaryLoading}
         showWhitespace={showWhitespace}
-      >
-        {showCommitButton ? (
-          <Button
-            aria-label={commitViewOpen ? 'Show file tree' : 'Open commit view'}
-            className="sidebar-commit-button"
-            onClick={onToggleCommitView}
-            type="button"
-          >
-            {commitViewOpen ? 'Tree' : 'Commit'}
-          </Button>
-        ) : null}
-      </DiffSummaryFooter>
+      />
     </>
   );
 }

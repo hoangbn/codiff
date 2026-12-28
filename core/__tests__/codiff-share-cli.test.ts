@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from 'vite-plus/test';
 import {
@@ -23,7 +23,7 @@ const { readRepositoryState } = require('../../electron/git-state.cjs') as {
     }>;
   }>;
 };
-const { getSectionWalkthroughHunks } = require('../lib/narrative-walkthrough-diff.cjs') as {
+const { getSectionWalkthroughHunks } = require('../lib/narrative-walkthrough-diff.js') as {
   getSectionWalkthroughHunks: (
     file: { path: string },
     section: { id: string; patch: string },
@@ -57,13 +57,54 @@ const git = (repositoryPath: string, args: ReadonlyArray<string>) =>
     encoding: 'utf8',
   });
 
-test('headless share uploads the canonical snapshot and prints its URL', async () => {
-  await using directory = await createTemporaryDirectory('codiff-headless-share-');
-  const repositoryPath = join(directory.path, 'repo');
-  const walkthroughFile = join(directory.path, 'walkthrough.json');
-  let uploadedBody: UploadedBody | null = null;
-  let uploadHeaders: Record<string, string | Array<string> | undefined> = {};
+const createWalkthrough = async (repositoryPath: string, committed: boolean) => {
+  await mkdir(repositoryPath);
+  await git(repositoryPath, ['init']);
+  await git(repositoryPath, ['config', 'user.email', 'author@cloudflare.com']);
+  await git(repositoryPath, ['config', 'user.name', 'Cloudflare Author']);
+  await writeFile(join(repositoryPath, 'example.txt'), 'before\n');
+  await git(repositoryPath, ['add', 'example.txt']);
+  await git(repositoryPath, ['commit', '-m', 'Initial commit']);
+  await writeFile(join(repositoryPath, 'example.txt'), 'after\n');
 
+  if (committed) {
+    await git(repositoryPath, ['add', 'example.txt']);
+    await git(repositoryPath, ['commit', '-m', 'Update example']);
+  }
+  const state = await readRepositoryState(
+    repositoryPath,
+    committed ? { ref: 'HEAD', type: 'commit' } : undefined,
+  );
+  const file = state.files[0];
+  const hunk = getSectionWalkthroughHunks(file, file.sections[0])[0];
+  return {
+    chapters: [
+      {
+        blurb: 'Review the behavior change.',
+        icon: 'wrench',
+        id: 'change',
+        stops: [
+          {
+            hunkIds: [hunk.id],
+            id: 's1',
+            importance: 'normal',
+            prose: 'The file now contains the updated value.',
+          },
+        ],
+        title: 'Change',
+      },
+    ],
+    focus: 'Update the example value.',
+    kind: 'narrative',
+    title: 'Example update',
+    version: 4,
+  };
+};
+
+const createShareServer = <T>(
+  sharePath: string,
+  onUpload: (body: T, headers: import('node:http').IncomingHttpHeaders) => void,
+) => {
   const server = createServer((request, response) => {
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     if (request.method === 'POST' && request.url === '/api/upload-intents') {
@@ -84,13 +125,12 @@ test('headless share uploads the canonical snapshot and prints its URL', async (
       const chunks: Array<Buffer> = [];
       request.on('data', (chunk) => chunks.push(chunk));
       request.on('end', () => {
-        uploadedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as UploadedBody;
-        uploadHeaders = request.headers;
+        onUpload(JSON.parse(Buffer.concat(chunks).toString('utf8')) as T, request.headers);
         response.setHeader('content-type', 'application/json');
         response.end(
           JSON.stringify({
             status: 'uploaded',
-            url: `${origin}/w/shared-walkthrough`,
+            url: `${origin}${sharePath}`,
           }),
         );
       });
@@ -100,46 +140,25 @@ test('headless share uploads the canonical snapshot and prints its URL', async (
     response.statusCode = 404;
     response.end();
   });
+  return bindDisposableHttpServer(server);
+};
 
-  await mkdir(repositoryPath);
-  await git(repositoryPath, ['init']);
-  await git(repositoryPath, ['config', 'user.email', 'author@cloudflare.com']);
-  await git(repositoryPath, ['config', 'user.name', 'Cloudflare Author']);
-  await writeFile(join(repositoryPath, 'example.txt'), 'before\n');
-  await git(repositoryPath, ['add', 'example.txt']);
-  await git(repositoryPath, ['commit', '-m', 'Initial commit']);
-  await writeFile(join(repositoryPath, 'example.txt'), 'after\n');
+test('headless share uploads the canonical snapshot and prints its URL', async () => {
+  await using directory = await createTemporaryDirectory('codiff-headless-share-');
+  const repositoryPath = join(directory.path, 'repo');
+  const walkthroughFile = join(directory.path, 'walkthrough.json');
+  let uploadedBody: UploadedBody | null = null;
+  let uploadHeaders: Record<string, string | Array<string> | undefined> = {};
 
-  const state = await readRepositoryState(repositoryPath);
-  const file = state.files[0];
-  const hunk = getSectionWalkthroughHunks(file, file.sections[0])[0];
-  await writeFile(
-    walkthroughFile,
-    JSON.stringify({
-      chapters: [
-        {
-          blurb: 'Review the behavior change.',
-          icon: 'wrench',
-          id: 'change',
-          stops: [
-            {
-              hunkIds: [hunk.id],
-              id: 's1',
-              importance: 'normal',
-              prose: 'The file now contains the updated value.',
-            },
-          ],
-          title: 'Change',
-        },
-      ],
-      focus: 'Update the example value.',
-      kind: 'narrative',
-      title: 'Example update',
-      version: 4,
-    }),
+  await using server = await createShareServer<UploadedBody>(
+    '/w/shared-walkthrough',
+    (body, headers) => {
+      uploadedBody = body;
+      uploadHeaders = headers;
+    },
   );
 
-  await using _server = await bindDisposableHttpServer(server);
+  await writeFile(walkthroughFile, JSON.stringify(await createWalkthrough(repositoryPath, false)));
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const { stdout } = await execFileAsync(
     process.execPath,
@@ -177,113 +196,6 @@ test('headless share uploads the canonical snapshot and prints its URL', async (
   });
 });
 
-test('headless plan share works outside Git without invoking it', async () => {
-  await using directory = await createTemporaryDirectory('codiff-headless-plan-share-');
-  const fakeBin = join(directory.path, 'bin');
-  const gitMarker = join(directory.path, 'git-invoked');
-  const planFile = join(directory.path, 'plan.md');
-  type PlanSnapshot = {
-    document: { content: string; name: string; title: string };
-    kind: string;
-    review: { threads: ReadonlyArray<unknown>; version: number };
-    source?: { agent?: string; sessionId?: string };
-    version: number;
-  };
-  type PlanUploadedBody =
-    | PlanSnapshot
-    | { snapshot: PlanSnapshot; uploader: { email?: string; name: string } };
-  let uploadedBody: PlanUploadedBody | null = null;
-
-  const server = createServer((request, response) => {
-    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    if (request.method === 'POST' && request.url === '/api/upload-intents') {
-      response.setHeader('content-type', 'application/json');
-      response.end(
-        JSON.stringify({
-          claimUrl: `${origin}/connect/CODE?secret=secret`,
-          code: 'CODE',
-          pollUrl: `${origin}/api/upload-intents/CODE?secret=secret`,
-          secret: 'secret',
-          status: 'claimed',
-        }),
-      );
-      return;
-    }
-
-    if (request.method === 'POST' && request.url === '/api/uploads') {
-      const chunks: Array<Buffer> = [];
-      request.on('data', (chunk) => chunks.push(chunk));
-      request.on('end', () => {
-        uploadedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as PlanUploadedBody;
-        response.setHeader('content-type', 'application/json');
-        response.end(
-          JSON.stringify({
-            status: 'uploaded',
-            url: `${origin}/p/shared-plan`,
-          }),
-        );
-      });
-      return;
-    }
-
-    response.statusCode = 404;
-    response.end();
-  });
-
-  await mkdir(fakeBin);
-  await writeFile(join(fakeBin, 'git'), `#!/bin/sh\nprintf invoked > "${gitMarker}"\nexit 99\n`);
-  await chmod(join(fakeBin, 'git'), 0o755);
-  await writeFile(planFile, '# Ship plan sharing\n\nKeep walkthroughs stable.\n');
-  await using _server = await bindDisposableHttpServer(server);
-  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [
-      resolve('bin/share-codiff.mjs'),
-      '--plan',
-      planFile,
-      '--agent',
-      'codex',
-      '--codex-session',
-      'thread-id',
-    ],
-    {
-      cwd: directory.path,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CODIFF_SHARE_SERVER_URL: origin,
-        HOME: join(directory.path, 'home'),
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-      },
-    },
-  );
-
-  const body = uploadedBody as PlanUploadedBody | null;
-  const snapshot = body && 'snapshot' in body ? body.snapshot : body;
-  expect(stdout.trim()).toBe(`${origin}/p/shared-plan`);
-  expect(body && 'uploader' in body ? body.uploader : undefined).toBeUndefined();
-  expect(await readFile(gitMarker, 'utf8').catch(() => null)).toBeNull();
-  expect(snapshot).toMatchObject({
-    document: {
-      content: '# Ship plan sharing\n\nKeep walkthroughs stable.\n',
-      name: 'plan.md',
-      title: 'Ship plan sharing',
-    },
-    kind: 'codiff-plan-share',
-    review: {
-      threads: [],
-      version: 1,
-    },
-    source: {
-      agent: 'codex',
-      sessionId: 'thread-id',
-    },
-    version: 1,
-  });
-});
-
 test('headless walkthrough share resolves GitHub PR branch targets', async () => {
   await using directory = await createTemporaryDirectory('codiff-headless-pr-branch-');
   const fakeBin = join(directory.path, 'bin');
@@ -300,7 +212,7 @@ test('headless walkthrough share resolves GitHub PR branch targets', async () =>
   );
   await chmod(join(fakeBin, 'gh'), 0o755);
 
-  await using _environment = createTemporaryEnvironment({
+  using _environment = createTemporaryEnvironment({
     GH_ARGS_FILE: ghArgsPath,
     PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
   });
@@ -353,80 +265,16 @@ test.each(['', 'high', 'ultra'])(
     );
     let uploadedBody: UploadedBody | null = null;
 
-    const server = createServer((request, response) => {
-      const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      if (request.method === 'POST' && request.url === '/api/upload-intents') {
-        response.setHeader('content-type', 'application/json');
-        response.end(
-          JSON.stringify({
-            claimUrl: `${origin}/connect/CODE?secret=secret`,
-            code: 'CODE',
-            pollUrl: `${origin}/api/upload-intents/CODE?secret=secret`,
-            secret: 'secret',
-            status: 'claimed',
-          }),
-        );
-        return;
-      }
+    await using server = await createShareServer<UploadedBody>(
+      '/w/generated-walkthrough',
+      (body) => {
+        uploadedBody = body;
+      },
+    );
 
-      if (request.method === 'POST' && request.url === '/api/uploads') {
-        const chunks: Array<Buffer> = [];
-        request.on('data', (chunk) => chunks.push(chunk));
-        request.on('end', () => {
-          uploadedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as UploadedBody;
-          response.setHeader('content-type', 'application/json');
-          response.end(
-            JSON.stringify({
-              status: 'uploaded',
-              url: `${origin}/w/generated-walkthrough`,
-            }),
-          );
-        });
-        return;
-      }
-
-      response.statusCode = 404;
-      response.end();
-    });
-
-    await mkdir(repositoryPath);
-    await git(repositoryPath, ['init']);
-    await git(repositoryPath, ['config', 'user.email', 'author@cloudflare.com']);
-    await git(repositoryPath, ['config', 'user.name', 'Cloudflare Author']);
-    await writeFile(join(repositoryPath, 'example.txt'), 'before\n');
-    await git(repositoryPath, ['add', 'example.txt']);
-    await git(repositoryPath, ['commit', '-m', 'Initial commit']);
-    await writeFile(join(repositoryPath, 'example.txt'), 'after\n');
-    await git(repositoryPath, ['add', 'example.txt']);
-    await git(repositoryPath, ['commit', '-m', 'Update example']);
+    const generatedWalkthrough = JSON.stringify(await createWalkthrough(repositoryPath, true));
     const { stdout: headOutput } = await git(repositoryPath, ['rev-parse', 'HEAD']);
     const head = headOutput.trim();
-
-    const state = await readRepositoryState(repositoryPath, { ref: 'HEAD', type: 'commit' });
-    const file = state.files[0];
-    const hunk = getSectionWalkthroughHunks(file, file.sections[0])[0];
-    const generatedWalkthrough = JSON.stringify({
-      chapters: [
-        {
-          blurb: 'Review the committed behavior change.',
-          icon: 'wrench',
-          id: 'change',
-          stops: [
-            {
-              hunkIds: [hunk.id],
-              id: 's1',
-              importance: 'normal',
-              prose: 'The committed file now contains the updated value.',
-            },
-          ],
-          title: 'Change',
-        },
-      ],
-      focus: 'Update the example value.',
-      kind: 'narrative',
-      title: 'Example update',
-      version: 4,
-    });
     await writeFile(
       fakeCodexPath,
       `#!/bin/sh
@@ -446,7 +294,6 @@ exit 1
     );
     await chmod(fakeCodexPath, 0o755);
 
-    await using _server = await bindDisposableHttpServer(server);
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     const { stderr, stdout } = await execFileAsync(
       process.execPath,
@@ -484,3 +331,114 @@ exit 1
   },
   15_000,
 );
+
+test('Antigravity share fallbacks preserve preferences for executable overrides', async () => {
+  await using directory = await createTemporaryDirectory('codiff-agy-generate-share-');
+  const repositoryPath = join(directory.path, 'repo');
+  const fakeAgyPath = join(directory.path, 'agy');
+  const agyArgsPath = join(directory.path, 'agy-args.txt');
+  const homePath = join(directory.path, 'home');
+  const sessionId = '1e807545-aa93-4558-bb39-4014af89e368';
+  const dataDir = join(directory.path, 'agy-profile');
+  const logsDir = join(dataDir, 'brain', sessionId, '.system_generated', 'logs');
+  const privateMessage = 'Private conversation excerpt for generation';
+  await mkdir(logsDir, { recursive: true });
+  await writeFile(
+    join(logsDir, 'transcript.jsonl'),
+    JSON.stringify({ content: privateMessage, type: 'USER_INPUT' }),
+  );
+  await mkdir(join(homePath, '.codiff'), { recursive: true });
+  await writeFile(
+    join(homePath, '.codiff', 'codiff.jsonc'),
+    JSON.stringify({
+      settings: {
+        agentBackend: 'agy',
+        agyModel: 'gemini-4-neon',
+        agyReasoningEffort: 'xhigh',
+      },
+    }),
+  );
+  let uploadedBody: UploadedBody | null = null;
+
+  await using server = await createShareServer<UploadedBody>('/w/agy-walkthrough', (body) => {
+    uploadedBody = body;
+  });
+
+  const generatedWalkthrough = await createWalkthrough(repositoryPath, true);
+  await writeFile(
+    fakeAgyPath,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.AGY_ARGS_FILE, JSON.stringify(args) + '\\n');
+let input = '';
+process.stdin.setEncoding('utf8').on('data', chunk => { input += chunk; });
+process.stdin.on('end', () => {
+  if (!JSON.parse(input).message.content.includes(${JSON.stringify(privateMessage)})) {
+    throw new Error('Expected the linked conversation in the generation prompt');
+  }
+  if (args.includes('--model')) {
+    process.stderr.write('unknown model');
+    process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(JSON.stringify({
+    event: 'result',
+    result: {
+      status: 'SUCCESS',
+      structured_output: ${JSON.stringify(generatedWalkthrough)},
+    },
+  }) + '\\n');
+});
+`,
+  );
+  await chmod(fakeAgyPath, 0o755);
+
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const share = (override: boolean) =>
+    execFileAsync(
+      process.execPath,
+      [resolve('bin/codiff.js'), '--share', '--agy-session', sessionId, repositoryPath],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          AGY_ARGS_FILE: agyArgsPath,
+          ANTIGRAVITY_APP_DATA_DIR: dataDir,
+          CODIFF_AGY_PATH: override ? fakeAgyPath : undefined,
+          CODIFF_SHARE_SERVER_URL: origin,
+          HOME: homePath,
+          PATH: [directory.path, process.env.PATH].join(delimiter),
+        },
+      },
+    );
+
+  await share(true);
+  const configPath = join(homePath, '.codiff', 'codiff.jsonc');
+  expect(JSON.parse(await readFile(configPath, 'utf8')).settings).toMatchObject({
+    agyModel: 'gemini-4-neon',
+    agyReasoningEffort: 'xhigh',
+  });
+  const { stderr, stdout } = await share(false);
+  const body = uploadedBody as unknown as UploadedBody;
+  const [agyArgs, retryArgs] = (await readFile(agyArgsPath, 'utf8'))
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as Array<string>);
+  expect(retryArgs).not.toContain('--model');
+  expect(retryArgs).not.toContain('--effort');
+  const savedConfig = await readFile(configPath, 'utf8');
+  expect(savedConfig).toContain('"agyModel": "agy-default"');
+  expect(savedConfig).toContain('"agyReasoningEffort": ""');
+  expect(agyArgs[agyArgs.indexOf('--model') + 1]).toBe('gemini-4-neon');
+  expect(agyArgs[agyArgs.indexOf('--effort') + 1]).toBe('xhigh');
+  expect(stderr).toBe('');
+  expect(stdout).toBe(`${origin}/w/agy-walkthrough\n`);
+  expect(body.snapshot.walkthrough).not.toHaveProperty('context');
+  expect(JSON.stringify(body)).not.toContain(privateMessage);
+  expect(body.snapshot.walkthrough).toMatchObject({
+    agent: 'agy',
+    title: 'Example update',
+    version: 4,
+  });
+}, 15_000);

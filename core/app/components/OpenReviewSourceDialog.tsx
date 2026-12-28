@@ -1,27 +1,24 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { Button, Dialog, TextField } from '@nkzw/design';
+import { useCallback, useRef, useState, type FormEvent } from 'react';
 import type { OpenReviewSourceKind } from '../../types.ts';
-import { Button } from './Button.tsx';
 
 const dialogCopy: Record<
   OpenReviewSourceKind,
-  { description: string; label: string; placeholder: string; title: string }
+  { label: string; placeholder: string; title: string }
 > = {
   branch: {
-    description: 'Compare the current working tree with a branch.',
     label: 'Branch name',
-    placeholder: 'main',
+    placeholder: 'Branch name',
     title: 'Open Branch',
   },
   commit: {
-    description: 'Review a commit by SHA or revision, such as HEAD~1.',
     label: 'Commit',
     placeholder: 'HEAD~1 or a commit SHA',
     title: 'Open Commit',
   },
   'pull-request': {
-    description: 'Paste a PR number or a GitHub or GitLab pull request link.',
     label: 'Pull request',
-    placeholder: '#123 or https://github.com/owner/repo/pull/123',
+    placeholder: 'PR number or URL',
     title: 'Open PR',
   },
 };
@@ -35,6 +32,7 @@ export function OpenReviewSourceDialog({
   onClose: () => void;
   onOpen: (value: string) => Promise<void>;
 }) {
+  const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [value, setValue] = useState('');
@@ -65,40 +63,23 @@ export function OpenReviewSourceDialog({
   );
 
   return (
-    <div
-      className="open-review-source-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
+    <Dialog
+      busy={submitting}
+      initialFocus={input}
+      onOpenChange={(open) => {
+        if (!open) {
           onClose();
         }
       }}
+      open
+      title={copy.title}
     >
-      <form
-        aria-describedby="open-review-source-description"
-        aria-labelledby="open-review-source-title"
-        aria-modal="true"
-        className="open-review-source-dialog"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !submitting) {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-        onSubmit={handleSubmit}
-        role="dialog"
-      >
-        <div className="open-review-source-heading">
-          <h2 id="open-review-source-title">{copy.title}</h2>
-          <p id="open-review-source-description">{copy.description}</p>
-        </div>
+      <form className="open-review-source-dialog" onSubmit={handleSubmit}>
         <div className="open-review-source-field">
-          <label className="open-review-source-label" htmlFor="open-review-source-input">
-            {copy.label}
-          </label>
-          <input
+          <TextField
             aria-describedby={error ? 'open-review-source-error' : undefined}
-            autoFocus
-            className="open-review-source-input"
+            aria-invalid={error ? true : undefined}
+            aria-label={copy.label}
             disabled={submitting}
             id="open-review-source-input"
             onChange={(event) => {
@@ -106,25 +87,25 @@ export function OpenReviewSourceDialog({
               setError(null);
             }}
             placeholder={copy.placeholder}
+            ref={input}
             spellCheck={false}
             type="text"
             value={value}
+            variant="filled"
           />
-          {error ? (
-            <p className="open-review-source-error" id="open-review-source-error" role="alert">
-              {error}
-            </p>
-          ) : null}
+          <p className="open-review-source-error" id="open-review-source-error" role="alert">
+            {error}
+          </p>
         </div>
         <div className="open-review-source-actions">
           <Button disabled={submitting} onClick={onClose} type="button">
             Cancel
           </Button>
           <Button disabled={submitting} type="submit">
-            {submitting ? 'Opening…' : 'Open'}
+            Open
           </Button>
         </div>
       </form>
-    </div>
+    </Dialog>
   );
 }

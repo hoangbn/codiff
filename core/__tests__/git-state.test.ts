@@ -1,18 +1,38 @@
+import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { chmod, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { expect, test } from 'vite-plus/test';
 import { fileHasVisibleDiff, getDiffLineCount } from '../lib/diff.ts';
-import type { ReviewSource } from '../types.ts';
-import {
-  type GitStateModule,
-  git,
-  writeRepoFile,
-  commitAll,
-  withRepo,
-} from './helpers/git-state.ts';
+import { getRefreshSource } from '../lib/source.ts';
+import type {
+  DiffSection,
+  DiffSectionContentRequest,
+  RepositoryState,
+  ReviewSource,
+} from '../types.ts';
+import { getGitTestEnvironmentForSubprocess, withGitTestEnvironment } from './helpers/git.ts';
 import { createTemporaryDirectory, createTemporaryEnvironment } from './helpers/resources.ts';
+
+type StatusEntry = {
+  conflictStage?: 1 | 2 | 3;
+  oldPath?: string;
+  path: string;
+  staged: boolean;
+  status: string;
+  unstaged: boolean;
+  untracked: boolean;
+};
+
+type PullRequestFileContent = {
+  binary: boolean;
+  file?: { cacheKey?: string; contents: string; name: string };
+  fingerprint?: string;
+  loadState?: string;
+  summary?: unknown;
+};
 
 type GeneratedFilesModule = {
   readGeneratedAttributeStates: (
@@ -22,6 +42,105 @@ type GeneratedFilesModule = {
   ) => Promise<ReadonlyMap<string, boolean>>;
 };
 
+type GitStateModule = {
+  collectResolvedReviewCommentIds: (
+    threads: ReadonlyArray<{
+      comments?: { nodes?: ReadonlyArray<{ databaseId?: number | null }> } | null;
+      isResolved?: boolean;
+    }>,
+  ) => Set<number>;
+  createPullRequestHistoryFetchRefspecs: (
+    pullRequest: { number: number; owner: string; repo: string; url: string },
+    metadata: { base?: { ref?: string; sha?: string } },
+  ) => ReadonlyArray<string>;
+  createPullRequestSection: (
+    pullRequest: { number: number; owner: string; repo: string; url: string },
+    file: { filename: string; patch?: string; previous_filename?: string; status: string },
+    patch: string,
+    oldFile?: PullRequestFileContent,
+    newFile?: PullRequestFileContent,
+  ) => DiffSection;
+  createPullRequestSource: (
+    pullRequest: { number: number; owner: string; repo: string; url: string },
+    metadata: {
+      body?: string | null;
+      head?: { sha?: string };
+      title?: string;
+      user?: { avatar_url?: string; html_url?: string; login?: string };
+    },
+  ) => Extract<ReviewSource, { type: 'pull-request' }>;
+  getPullRequestHeadImageSource: (
+    pullRequest: { number: number; owner: string; repo: string; url: string },
+    metadata: {
+      head?: {
+        ref?: string;
+        repo?: { full_name?: string; name?: string; owner?: { login?: string } } | null;
+        sha?: string;
+      };
+    },
+  ) => { owner: string; ref: string; repo: string };
+  listRepositoryHistory: (
+    launchPath: string,
+    limit?: number,
+    source?: ReviewSource,
+  ) => Promise<{ entries: ReadonlyArray<unknown>; root: string }>;
+  normalizeGitHubPullRequestCommit: (commit: Record<string, unknown>) => unknown;
+  normalizeGitHubReviewComment: (comment: Record<string, unknown>) => unknown;
+  normalizePullRequestComment: (comment: Record<string, unknown>) => Record<string, unknown>;
+  parseGitHubPullRequestUrl: (value: string) => {
+    number: number;
+    owner: string;
+    repo: string;
+    url: string;
+  };
+  parseStatus: (raw: string) => Array<StatusEntry>;
+  PENDING_REVIEW_COMMENT_ERROR: string;
+  readDiffSectionContent: (
+    launchPath: string,
+    request: DiffSectionContentRequest,
+  ) => Promise<DiffSection>;
+  readRepositoryChangeSignature: (
+    launchPath: string,
+  ) => Promise<{ root: string; signature: string }>;
+  readRepositoryState: (
+    launchPath: string,
+    source?: ReviewSource,
+    options?: { showWhitespace?: boolean },
+  ) => Promise<RepositoryState>;
+  readWalkthroughRepositoryState: (
+    launchPath: string,
+    source?: ReviewSource,
+    options?: { showWhitespace?: boolean },
+  ) => Promise<RepositoryState>;
+  readWorkingTreeState: (
+    launchPath: string,
+    options?: { eagerContents?: boolean; showWhitespace?: boolean },
+  ) => Promise<RepositoryState>;
+  resolvePullRequestContentRefs: (
+    repoRoot: string,
+    pullRequest: { number: number; owner: string; repo: string; url: string },
+    metadata: { base?: { ref?: string; sha?: string }; head?: { ref?: string; sha?: string } },
+  ) => Promise<{ base: string; head: string } | null>;
+  selectUnresolvedReviewComments: (
+    comments: ReadonlyArray<Record<string, unknown>>,
+    resolvedCommentIds: ReadonlySet<number>,
+  ) => Array<Record<string, unknown>>;
+  submitPullRequestComment: (
+    launchPath: string,
+    request: {
+      comment: {
+        body: string;
+        filePath: string;
+        lineNumber: number;
+        side: 'additions' | 'deletions';
+      };
+      source: Extract<ReviewSource, { type: 'pull-request' }>;
+    },
+  ) => Promise<Record<string, unknown>>;
+  validateRepositoryPath: (path: unknown) => string;
+};
+
+const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
 const { readGeneratedAttributeStates } =
   require('../../electron/generated-files.cjs') as GeneratedFilesModule;
@@ -48,6 +167,26 @@ const {
   submitPullRequestComment,
   validateRepositoryPath,
 } = require('../../electron/git-state.cjs') as GitStateModule;
+
+const git = async (repo: string, args: ReadonlyArray<string>) => {
+  const { stdout } = await execFileAsync('git', ['-C', repo, ...args], {
+    encoding: 'utf8',
+    env: getGitTestEnvironmentForSubprocess(),
+    maxBuffer: 1024 * 1024 * 16,
+  });
+  return stdout;
+};
+
+const writeRepoFile = async (repo: string, path: string, contents: string | Uint8Array) => {
+  const absolutePath = join(repo, path);
+  await mkdir(dirname(absolutePath), { recursive: true });
+  await writeFile(absolutePath, contents);
+};
+
+const commitAll = async (repo: string, message: string) => {
+  await git(repo, ['add', '--all']);
+  await git(repo, ['commit', '-m', message]);
+};
 
 const withFakeGitHub = async (
   mode: 'diagnosis-fails' | 'no-pending-review' | 'pending-review' | 'success',
@@ -103,12 +242,12 @@ process.stdin.on('end', () => {
     );
     return;
   }
-  process.stdout.write(JSON.stringify({ head: { sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }));
+  process.stdout.write(JSON.stringify({ head: { sha: 'head-sha' } }));
 });
 `,
   );
   await chmod(fakeGh, 0o755);
-  await using _environment = createTemporaryEnvironment({
+  using _environment = createTemporaryEnvironment({
     CODIFF_GITHUB_TEST_CALLS: callsPath,
     CODIFF_GITHUB_TEST_MODE: mode,
     PATH: `${fakeBinDirectory.path}:${process.env.PATH ?? ''}`,
@@ -135,6 +274,15 @@ const pullRequestCommentRequest = {
     type: 'pull-request' as const,
     url: 'https://github.com/octo/example/pull/118',
   },
+};
+
+const withRepo = async (run: (repo: string) => Promise<void>) => {
+  await withGitTestEnvironment(async () => {
+    await using directory = await createTemporaryDirectory('codiff-git-state-');
+    const repo = await realpath(directory.path);
+    await git(repo, ['init']);
+    await run(repo);
+  });
 };
 
 test('readRepositoryState marks generated files from gitattributes and path heuristics', async () => {
@@ -233,7 +381,7 @@ exec git "$@"
     );
     await chmod(wrapperPath, 0o755);
 
-    await using _environment = createTemporaryEnvironment({
+    using _environment = createTemporaryEnvironment({
       CODIFF_TEST_ORIGINAL_PATH: process.env.PATH ?? '',
       PATH: `${wrapperDirectory.path}:${process.env.PATH ?? ''}`,
     });
@@ -412,6 +560,11 @@ test('parseGitHubPullRequestUrl rejects values that are not GitHub pull requests
   ).toThrow('Codiff only supports GitHub pull request URLs.');
 });
 
+test('validateRepositoryPath returns normalized repository paths', () => {
+  expect(validateRepositoryPath('src/./file.ts')).toBe(join('src', 'file.ts'));
+  expect(validateRepositoryPath('src//nested/file.ts')).toBe(join('src', 'nested', 'file.ts'));
+});
+
 test('validateRepositoryPath rejects traversal segments', () => {
   for (const path of [
     '..',
@@ -579,16 +732,8 @@ test('createPullRequestSection falls back to the patch when modified contents fa
     pullRequestFixture,
     { filename: 'src/app.ts', status: 'modified' },
     patch,
-    {
-      available: false,
-      binary: false,
-      file: { cacheKey: 'base:empty', contents: '', name: 'src/app.ts' },
-    },
-    {
-      available: false,
-      binary: false,
-      file: { cacheKey: 'head:empty', contents: '', name: 'src/app.ts' },
-    },
+    { binary: false, file: { cacheKey: 'base:empty', contents: '', name: 'src/app.ts' } },
+    { binary: false, file: { cacheKey: 'head:empty', contents: '', name: 'src/app.ts' } },
   );
 
   expect(section.oldFile).toBeUndefined();
@@ -598,6 +743,36 @@ test('createPullRequestSection falls back to the patch when modified contents fa
   // Once a load has been attempted but could not produce usable contents, the
   // section is marked non-loadable so it is not requested again.
   expect(section.summary?.canLoad).toBe(false);
+});
+
+test('resolvePullRequestContentRefs resolves the diff against the merge base', async () => {
+  await withRepo(async (repo) => {
+    await writeRepoFile(repo, 'file.txt', 'base\n');
+    await commitAll(repo, 'base');
+    const mergeBase = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+
+    // The pull request head branches off the merge base.
+    await writeRepoFile(repo, 'file.txt', 'head change\n');
+    await commitAll(repo, 'head');
+    const headSha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await git(repo, ['update-ref', 'refs/codiff/pull-requests/7/head', headSha]);
+
+    // The base branch advances past the merge base after the PR was opened.
+    await git(repo, ['checkout', '-q', mergeBase]);
+    await writeRepoFile(repo, 'file.txt', 'base advanced\n');
+    await commitAll(repo, 'base advanced');
+    const baseTip = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    await git(repo, ['update-ref', 'refs/codiff/pull-requests/7/base', baseTip]);
+
+    const refs = await resolvePullRequestContentRefs(repo, pullRequestFixture, {
+      base: { ref: 'main' },
+      head: { sha: headSha },
+    });
+
+    expect(refs).toEqual({ base: mergeBase, head: headSha });
+    // The base tip is intentionally not used; only the PR's own changes show.
+    expect(refs?.base).not.toBe(baseTip);
+  });
 });
 
 test('resolvePullRequestContentRefs refetches when the fetched base no longer matches the base sha', async () => {
@@ -1076,7 +1251,7 @@ test(
       await commitAll(repo, 'initial commit');
 
       const tracePath = join(repo, '.git', 'walkthrough-trace.jsonl');
-      await using _environment = createTemporaryEnvironment({ GIT_TRACE2_EVENT: tracePath });
+      using _environment = createTemporaryEnvironment({ GIT_TRACE2_EVENT: tracePath });
       await readWalkthroughRepositoryState(repo);
       const processCount = readFileSync(tracePath, 'utf8')
         .trim()
@@ -1370,6 +1545,208 @@ test('readWorkingTreeState keeps rename metadata and the renamed index baseline'
   });
 });
 
+test('readRepositoryState keeps diffs apart when a path with spaces ends in another path', async () => {
+  await withRepo(async (repo) => {
+    await writeRepoFile(repo, 'report.md', 'old report\n');
+    await writeRepoFile(repo, 'summary report.md', 'old summary\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'report.md', 'new report\n');
+    await writeRepoFile(repo, 'summary report.md', 'new summary\n');
+
+    const state = await readRepositoryState(repo);
+
+    expect(state.files.map((file) => file.path)).toEqual(['report.md', 'summary report.md']);
+    expect(state.files[0].sections[0].patch).toContain('+new report');
+    expect(state.files[1].sections[0].patch).toContain('+new summary');
+  });
+});
+
+test('readRepositoryState keeps diffs apart when a renamed path has spaces', async () => {
+  await withRepo(async (repo) => {
+    // Splitting this rename in the middle and removing the prefix would give `mary report.md`.
+    await writeRepoFile(repo, 'Q report.md', 'summary\n');
+    await writeRepoFile(repo, 'mary report.md', 'old mary\n');
+    await writeRepoFile(repo, 'report.md', 'old report\n');
+    await commitAll(repo, 'initial commit');
+    await git(repo, ['mv', 'Q report.md', 'summary report.md']);
+    await writeRepoFile(repo, 'mary report.md', 'new mary\n');
+    await writeRepoFile(repo, 'report.md', 'new report\n');
+    await git(repo, ['add', '--all']);
+
+    const state = await readRepositoryState(repo);
+    const patches = Object.fromEntries(
+      state.files.map((file) => [file.path, file.sections[0].patch]),
+    );
+
+    expect(patches['mary report.md']).toContain('+new mary');
+    expect(patches['report.md']).toContain('+new report');
+    expect(patches['summary report.md']).toContain('rename to summary report.md');
+  });
+});
+
+test('readRepositoryState keeps diffs apart when Git omits path prefixes', async () => {
+  await withRepo(async (repo) => {
+    await git(repo, ['config', 'diff.noprefix', 'true']);
+    await writeRepoFile(repo, 'app.ts', 'old root\n');
+    await writeRepoFile(repo, 'b/app.ts', 'old nested\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'app.ts', 'new root\n');
+    await writeRepoFile(repo, 'b/app.ts', 'new nested\n');
+
+    const state = await readRepositoryState(repo);
+    const patches = Object.fromEntries(
+      state.files.map((file) => [file.path, file.sections[0].patch]),
+    );
+
+    expect(patches['app.ts']).toContain('+new root');
+    expect(patches['b/app.ts']).toContain('+new nested');
+  });
+});
+
+test('readRepositoryState keeps unmerged paths out of staged diffs', async () => {
+  await withRepo(async (repo) => {
+    // Git does not quote unmerged paths, so this one adds a line that looks like a diff header.
+    const conflictPath = 'z\ndiff --git a/guide.md b/guide.md';
+    await writeRepoFile(repo, 'guide.md', 'old guide\n');
+    await writeRepoFile(repo, conflictPath, 'base\n');
+    await commitAll(repo, 'initial commit');
+    await git(repo, ['checkout', '-b', 'topic']);
+    await writeRepoFile(repo, conflictPath, 'theirs\n');
+    await commitAll(repo, 'topic report');
+    await git(repo, ['checkout', '-']);
+    await writeRepoFile(repo, conflictPath, 'ours\n');
+    await commitAll(repo, 'main report');
+    await expect(git(repo, ['merge', 'topic'])).rejects.toThrow();
+    await writeRepoFile(repo, 'guide.md', 'new guide\n');
+    await git(repo, ['add', 'guide.md']);
+
+    const state = await readRepositoryState(repo);
+    const guide = state.files.find((file) => file.path === 'guide.md');
+
+    expect(guide?.sections[0].patch).toContain('+new guide');
+    expect(guide?.sections[0].patch).not.toContain('Unmerged path');
+  });
+});
+
+test.each(['log', 'diff'])(
+  'readRepositoryState keeps submodule changes out of other diffs with diff.submodule=%s',
+  async (format) => {
+    await withRepo(async (repo) => {
+      const submodule = join(repo, 'vendor');
+      await git(repo, ['config', 'diff.submodule', format]);
+      await writeRepoFile(repo, 'guide.md', 'old guide\n');
+      await git(repo, ['init', 'vendor']);
+      await git(submodule, ['config', 'user.name', 'Codiff Test']);
+      await git(submodule, ['config', 'user.email', 'codiff@example.com']);
+      await writeRepoFile(submodule, 'readme.md', 'vendor guide\n');
+      await commitAll(submodule, 'add readme');
+      await commitAll(repo, 'initial commit');
+      await git(submodule, ['mv', 'readme.md', 'guide.md']);
+      await commitAll(submodule, 'rename readme');
+      await writeRepoFile(repo, 'guide.md', 'new guide\n');
+
+      const state = await readRepositoryState(repo);
+      const guide = state.files.find((file) => file.path === 'guide.md');
+      const vendor = state.files.find((file) => file.path === 'vendor');
+
+      expect(guide?.sections[0].patch).toContain('+new guide');
+      expect(guide?.sections[0].patch).not.toContain('Submodule');
+      expect(guide?.sections[0].patch).not.toContain('vendor');
+      expect(vendor?.sections[0].patch).toContain('+Subproject commit');
+    });
+  },
+);
+
+test('readRepositoryState keeps text after a carriage return that looks like a diff header', async () => {
+  await withRepo(async (repo) => {
+    await writeRepoFile(repo, 'log.txt', 'old\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'log.txt', 'first\rdiff --git a/x b/x\nlast\n');
+
+    const state = await readRepositoryState(repo);
+
+    expect(state.files[0].sections[0].patch).toContain('+last');
+  });
+});
+
+test('readRepositoryState keeps diffs apart when a path has a control character', async () => {
+  await withRepo(async (repo) => {
+    const deletePath = 'log\u007f.txt';
+    const backslashPath = String.raw`log\177.txt`;
+    await writeRepoFile(repo, deletePath, 'old delete\n');
+    await writeRepoFile(repo, backslashPath, 'old backslash\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, deletePath, 'new delete\n');
+    await writeRepoFile(repo, backslashPath, 'new backslash\n');
+
+    const state = await readRepositoryState(repo);
+    const patches = Object.fromEntries(
+      state.files.map((file) => [file.path, file.sections[0].patch]),
+    );
+
+    expect(patches[deletePath]).toContain('+new delete');
+    expect(patches[deletePath]).not.toContain('+new backslash');
+    expect(patches[backslashPath]).toContain('+new backslash');
+    expect(patches[backslashPath]).not.toContain('+new delete');
+  });
+});
+
+test('readRepositoryState keeps diffs apart when a renamed path has a Unicode line separator', async () => {
+  await withRepo(async (repo) => {
+    await git(repo, ['config', 'core.quotePath', 'false']);
+    await writeRepoFile(repo, 'app', 'old app\n');
+    await writeRepoFile(repo, 'draft', 'summary\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'app', 'new app\n');
+    await git(repo, ['mv', 'draft', 'app\u2028notes']);
+    await git(repo, ['add', '--all']);
+
+    const state = await readRepositoryState(repo);
+    const app = state.files.find((file) => file.path === 'app');
+
+    expect(app?.sections[0].patch).toContain('+new app');
+  });
+});
+
+test('readRepositoryState treats brackets in a quoted path literally, even when hiding whitespace', async () => {
+  await withRepo(async (repo) => {
+    await git(repo, ['config', 'core.quotePath', 'true']);
+    const path = '日本 [1].md';
+    await writeRepoFile(repo, path, 'notes\n');
+    await writeRepoFile(repo, '日本 1.md', 'draft\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, path, '  notes\n');
+    await writeRepoFile(repo, '日本 1.md', 'published\n');
+
+    const state = await readRepositoryState(repo);
+    const patch = state.files.find((file) => file.path === path)?.sections[0].patch;
+    expect(patch).toContain('+  notes');
+    expect(patch).not.toContain('+published');
+
+    // Git omits whitespace-only changes from the shared diff, forcing a per-file lookup.
+    const hidden = await readRepositoryState(repo, undefined, { showWhitespace: false });
+    expect(hidden.files.find((file) => file.path === path)?.sections[0].patch).toBe('');
+  });
+});
+
+test.each(['team notes.md', '日本 notes.md', '日本\t"notes"\u0007\v.md'])(
+  'readRepositoryState shows the new symlink when it replaces %j',
+  async (path) => {
+    await withRepo(async (repo) => {
+      await git(repo, ['config', 'core.quotePath', 'true']);
+      await writeRepoFile(repo, path, 'old notes\n');
+      await commitAll(repo, 'initial commit');
+      await rm(join(repo, path));
+      await symlink('README.md', join(repo, path));
+
+      const state = await readRepositoryState(repo);
+
+      // Git also writes a patch that deletes the old file. The app renders the first patch only.
+      expect(state.files[0].sections[0].patch.split('\n')[1]).toBe('new file mode 120000');
+    });
+  },
+);
+
 test('readWorkingTreeState reports staged and unstaged deletions', async () => {
   await withRepo(async (repo) => {
     await writeRepoFile(repo, 'staged-delete.txt', 'staged\n');
@@ -1506,6 +1883,28 @@ test('readWorkingTreeState marks modified binary files as binary sections', asyn
     expect(state.files[0].sections[0].binary).toBe(true);
     expect(state.files[0].sections[0].oldFile).toBeUndefined();
     expect(state.files[0].sections[0].newFile).toBeUndefined();
+  });
+});
+
+test('working tree text diffs that mention the binary marker stay readable', async () => {
+  await withRepo(async (repo) => {
+    const marker = 'Binary files a/logo.png and b/logo.png differ';
+    await writeRepoFile(repo, 'notes.txt', 'Git output:\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'notes.txt', `Git output:\n${marker}\n`);
+    await git(repo, ['add', 'notes.txt']);
+    await writeRepoFile(repo, 'notes.txt', `Git output:\n${marker}\nReplace the logo.\n`);
+
+    const { sections } = (await readRepositoryState(repo)).files[0];
+    const loadedSection = await readDiffSectionContent(repo, { kind: 'staged', path: 'notes.txt' });
+
+    expect(sections).toMatchObject([
+      { binary: false, kind: 'staged', loadState: 'ready' },
+      { binary: false, kind: 'unstaged', loadState: 'ready' },
+    ]);
+    expect(sections[0].patch).toContain(`\n+${marker}\n`);
+    expect(sections[1].patch).toContain(`\n ${marker}\n+Replace the logo.\n`);
+    expect(loadedSection.binary).toBe(false);
   });
 });
 
@@ -1687,6 +2086,22 @@ test('readRepositoryState reads commit diffs from short hashes', async () => {
   });
 });
 
+test('commit text diffs that mention the binary marker stay readable', async () => {
+  await withRepo(async (repo) => {
+    const marker = 'Binary files a/logo.png and b/logo.png differ';
+    await writeRepoFile(repo, 'notes.txt', 'Git output:\n');
+    await commitAll(repo, 'initial commit');
+    await writeRepoFile(repo, 'notes.txt', `Git output:\n${marker}\n`);
+    await commitAll(repo, 'document binary output');
+
+    const [section] = (await readRepositoryState(repo, { ref: 'HEAD', type: 'commit' })).files[0]
+      .sections;
+
+    expect(section).toMatchObject({ binary: false, loadState: 'ready' });
+    expect(section.patch).toContain(`\n+${marker}\n`);
+  });
+});
+
 test('readRepositoryState reads merge commits against the first parent', async () => {
   await withRepo(async (repo) => {
     await writeRepoFile(repo, 'base.txt', 'base\n');
@@ -1811,10 +2226,12 @@ test('readRepositoryState builds a diff for a base...head range', () =>
   withRepo(async (repo) => {
     await writeRepoFile(repo, 'keep.txt', 'base\n');
     await commitAll(repo, 'first');
+    const baseCommit = (await git(repo, ['rev-parse', 'HEAD'])).trim();
     await git(repo, ['branch', 'base']);
     await writeRepoFile(repo, 'keep.txt', 'base\nmore\n');
     await writeRepoFile(repo, 'added.txt', 'new file\n');
     await commitAll(repo, 'second');
+    const headCommit = (await git(repo, ['rev-parse', 'HEAD'])).trim();
     await git(repo, ['branch', 'head']);
     // A commit made only on base must not appear in base...head (merge-base diff).
     await git(repo, ['checkout', 'base']);
@@ -1828,9 +2245,47 @@ test('readRepositoryState builds a diff for a base...head range', () =>
       type: 'range',
     });
 
-    expect(state.source).toEqual({ base: 'base', head: 'head', symmetric: true, type: 'range' });
+    expect(state.source).toEqual({
+      base: 'base',
+      head: 'head',
+      resolved: {
+        newRef: headCommit,
+        oldRef: baseCommit,
+      },
+      symmetric: true,
+      type: 'range',
+    });
     expect(state.files.map((file) => file.path).sort()).toEqual(['added.txt', 'keep.txt']);
     const added = state.files.find((file) => file.path === 'added.txt');
     expect(added?.status).toBe('added');
     expect(added?.sections[0]?.patch).toContain('new file');
+  }));
+
+test('range content stays on the displayed commits until a refresh', () =>
+  withRepo(async (repo) => {
+    const padding = 'large committed line\n'.repeat(60_000);
+    const commitVersion = async (version: string) => {
+      await writeRepoFile(repo, 'large.txt', padding + version + '\n');
+      await commitAll(repo, version);
+    };
+    await commitVersion('one');
+    await commitVersion('two');
+    const source = { base: 'HEAD~1', head: 'HEAD', symmetric: false, type: 'range' } as const;
+    const displayed = await readRepositoryState(repo, source);
+    expect(displayed.files[0].sections[0].loadState).toBe('deferred');
+    await commitVersion('three');
+
+    const loadPatch = async (source: ReviewSource) =>
+      (
+        await readDiffSectionContent(repo, {
+          force: true,
+          kind: 'commit',
+          path: 'large.txt',
+          source,
+        })
+      ).patch;
+    expect(await loadPatch(displayed.source)).toContain('-one\n+two');
+    expect((await readRepositoryState(repo, displayed.source)).source).toEqual(displayed.source);
+    const refreshed = await readRepositoryState(repo, getRefreshSource(displayed.source));
+    expect(await loadPatch(refreshed.source)).toContain('-two\n+three');
   }));

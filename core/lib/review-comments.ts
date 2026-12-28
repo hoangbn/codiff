@@ -8,6 +8,16 @@ import type {
 import type { CodeViewInstance, ReviewComment } from './app-types.ts';
 import { parseSectionDiffWithOptions } from './diff.ts';
 
+export const isDraftFromEarlierRevision = (
+  draft: Pick<ReviewComment, 'reviewedHead' | 'reviewedBase'>,
+  head?: string,
+  base?: string,
+) =>
+  Boolean(
+    (draft.reviewedHead && draft.reviewedHead !== head) ||
+    (draft.reviewedBase && draft.reviewedBase !== base),
+  );
+
 export const isInteractiveReviewEvent = (event: PointerEvent) =>
   event.composedPath().some(
     (target) =>
@@ -102,6 +112,72 @@ const matchesReviewPatchLine = (
     : side === 'additions'
       ? row.additionLineNumber === lineNumber
       : row.deletionLineNumber === lineNumber;
+
+export type ActiveCommentLineHighlight = {
+  endLine: number;
+  itemId: string;
+  side: 'additions' | 'deletions';
+  startLine: number;
+};
+
+const activeCommentLineAttribute = 'data-codiff-comment-line';
+
+const clearCommentLineAttributes = (root: ParentNode) => {
+  for (const element of Array.from(
+    root.querySelectorAll<HTMLElement>(`[${activeCommentLineAttribute}]`),
+  )) {
+    element.removeAttribute(activeCommentLineAttribute);
+  }
+};
+
+export const applyActiveCommentLineHighlight = (
+  renderedItems: ReadonlyArray<{ element: HTMLElement; id: string }>,
+  highlight: ActiveCommentLineHighlight | null,
+) => {
+  for (const { element, id } of renderedItems) {
+    const root = element.shadowRoot;
+    if (!root) {
+      continue;
+    }
+
+    clearCommentLineAttributes(root);
+
+    if (!highlight || highlight.itemId !== id) {
+      continue;
+    }
+
+    const start = Math.min(highlight.startLine, highlight.endLine);
+    const end = Math.max(highlight.startLine, highlight.endLine);
+    const splitColumn = root.querySelector<HTMLElement>(`[data-code][data-${highlight.side}]`);
+    const codeContainer =
+      splitColumn ?? root.querySelector<HTMLElement>('[data-code][data-unified]');
+    if (!codeContainer) {
+      continue;
+    }
+    const isUnified = splitColumn == null;
+
+    for (const row of Array.from(
+      codeContainer.querySelectorAll<HTMLElement>('[data-line], [data-column-number]'),
+    )) {
+      const rawLine = row.getAttribute('data-line') ?? row.getAttribute('data-column-number');
+      const lineNumber = rawLine != null ? Number(rawLine) : Number.NaN;
+      if (!Number.isInteger(lineNumber) || lineNumber < start || lineNumber > end) {
+        continue;
+      }
+      if (isUnified) {
+        const lineType = row.getAttribute('data-line-type');
+        const matchesSide =
+          highlight.side === 'deletions'
+            ? lineType === 'change-deletion'
+            : lineType !== 'change-deletion';
+        if (!matchesSide) {
+          continue;
+        }
+      }
+      row.setAttribute(activeCommentLineAttribute, '');
+    }
+  }
+};
 
 export function updateStickyHeaderState(viewer: CodeViewInstance) {
   for (const item of viewer.getRenderedItems()) {
@@ -263,11 +339,11 @@ export const getReviewCommentsDigest = (comments: ReadonlyArray<ReviewComment>) 
           comment.startLineNumber ?? ''
         }:${comment.startSide ?? ''}:${comment.anchor ?? ''}:${getCommentTextDigest(
           comment.body,
-        )}:${comment.codexReply?.status ?? ''}:${getCommentTextDigest(
+        )}:${comment.codexReply?.agentId ?? ''}:${comment.codexReply?.status ?? ''}:${getCommentTextDigest(
           comment.codexReply?.body,
         )}:${getCommentTextDigest(comment.codexReply?.error)}:${
           comment.remoteSubmit?.status ?? ''
-        }:${comment.remoteSubmit?.error ?? ''}:${comment.threadId ?? ''}:${
+        }:${comment.feedback?.status ?? ''}:${comment.feedback?.body === comment.body}:${comment.remoteSubmit?.error ?? ''}:${comment.threadId ?? ''}:${
           comment.canResolveThread === true ? '1' : '0'
         }:${comment.isThreadResolved === true ? '1' : '0'}`,
     )
@@ -295,15 +371,12 @@ const trimReviewPatchLineTerminator = (line: string) =>
 const getReviewPatchText = (lines: ReadonlyArray<string>, index: number) =>
   trimReviewPatchLineTerminator(lines[index] ?? '');
 
-const getReviewCommentPatchContext = (
+const findReviewPatchRows = (
   file: ChangedFile,
   section: DiffSection,
   comment: ReviewComment,
   showWhitespace: boolean,
 ) => {
-  if (isFileReviewComment(comment)) {
-    return section.summary?.reason || section.patch.trim() || 'No patch context available.';
-  }
   const fileDiff = parseSectionDiffWithOptions(file, section, showWhitespace);
 
   for (const hunk of fileDiff.hunks) {
@@ -364,6 +437,47 @@ const getReviewCommentPatchContext = (
       continue;
     }
 
+    return { hunk, rangeStartIndex, rows, targetIndex };
+  }
+};
+
+export function getReviewDraftLineText(
+  state: RepositoryState,
+  draft: Omit<ReviewComment, 'body' | 'id'>,
+) {
+  const file = state.files.find((file) => file.path === draft.filePath);
+  const section = file?.sections.find((section) => section.id === draft.sectionId);
+  if (!file || !section || !draft.lineNumber) {
+    return;
+  }
+  const match = findReviewPatchRows(file, section, { ...draft, body: '', id: '' }, true);
+  const row = match?.rows[match.targetIndex];
+  return row && getReviewPatchText(row.patchLines, row.patchLineIndex);
+}
+
+export const isDraftHiddenFromDiff = (state: RepositoryState, draft: ReviewComment) => {
+  const file = state.files.find((file) => file.path === draft.filePath);
+  const section = file?.sections.find((section) => section.id === draft.sectionId);
+  if (!file || !section) {
+    return true;
+  }
+  return (
+    (section.loadState ?? 'ready') === 'ready' &&
+    isLineReviewComment(draft) &&
+    !findReviewPatchRows(file, section, draft, true)
+  );
+};
+
+const getReviewCommentPatchContext = (
+  file: ChangedFile,
+  section: DiffSection,
+  comment: ReviewComment,
+  showWhitespace: boolean,
+) => {
+  const matched =
+    !isFileReviewComment(comment) && findReviewPatchRows(file, section, comment, showWhitespace);
+  if (matched) {
+    const { hunk, rangeStartIndex, rows, targetIndex } = matched;
     const anchorStart = rangeStartIndex === -1 ? targetIndex : rangeStartIndex;
     const start = Math.max(0, Math.min(anchorStart, targetIndex) - 3);
     const end = Math.min(rows.length, Math.max(anchorStart, targetIndex) + 4);
@@ -429,8 +543,11 @@ export const buildReviewCommentsMarkdown = (
   return markdown ? `${resolvedPrefix}${markdown}` : '';
 };
 
-export const getReviewCommentsFromState = (state: RepositoryState): ReadonlyArray<ReviewComment> =>
-  (state.reviewComments ?? []).flatMap((comment) => {
+export const getReviewCommentsFromState = (
+  state: RepositoryState,
+): ReadonlyArray<ReviewComment> => [
+  ...(state.savedDrafts ?? []),
+  ...(state.reviewComments ?? []).flatMap((comment) => {
     const file = state.files.find((candidate) => candidate.path === comment.filePath);
     const section =
       comment.sectionId == null
@@ -461,19 +578,44 @@ export const getReviewCommentsFromState = (state: RepositoryState): ReadonlyArra
           },
         ]
       : [];
-  });
+  }),
+];
 
-// Refreshing the repository state to pick up Markdown edits must not discard
-// locally created review comments, which only live in React state. Comments
-// from the refreshed state win over local ones that share an id.
+// Retain empty editors, thread replies, and in-flight UI state when reloading durable drafts.
+export const mergeSavedReviewDrafts = (
+  saved: ReadonlyArray<ReviewComment>,
+  current: ReadonlyArray<ReviewComment>,
+) => {
+  const previous = new Map(current.map((comment) => [comment.id, comment]));
+  const drafts = saved.map((draft) => {
+    const local = previous.get(draft.id);
+    previous.delete(draft.id);
+    return local?.body === draft.body &&
+      local.feedback?.body === draft.feedback?.body &&
+      local.feedback?.status === draft.feedback?.status &&
+      local.reviewedHead === draft.reviewedHead &&
+      local.reviewedBase === draft.reviewedBase
+      ? local
+      : draft;
+  });
+  return [...previous.values()]
+    .filter((comment) => comment.isReadOnly || comment.threadId || !comment.body.trim())
+    .concat(drafts);
+};
+
 export const getRefreshedReviewComments = (
   state: RepositoryState,
   currentComments: ReadonlyArray<ReviewComment>,
 ): ReadonlyArray<ReviewComment> =>
-  mergeReviewComments(
-    getReviewCommentsFromState(state),
-    currentComments.filter((comment) => !comment.isReadOnly),
-  );
+  state.savedDrafts
+    ? mergeSavedReviewDrafts(state.savedDrafts, [
+        ...getReviewCommentsFromState({ ...state, savedDrafts: undefined }),
+        ...currentComments.filter((comment) => !comment.isReadOnly),
+      ])
+    : mergeReviewComments(
+        getReviewCommentsFromState(state),
+        currentComments.filter((comment) => !comment.isReadOnly),
+      );
 
 export const getVisibleReviewComments = (
   comments: ReadonlyArray<ReviewComment>,

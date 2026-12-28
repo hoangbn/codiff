@@ -37,8 +37,9 @@ for (const [name, fileCount, lineCount] of [
   ['large', 100, 200],
   ['empty', 0, 0],
   ['markdown', 0, 0],
-  ['plan', 0, 0],
   ['error', 0, 0],
+  ['untracked', 0, 0],
+  ['inbox', 0, 0],
 ]) {
   if (values.case && values.case !== name) {
     continue;
@@ -63,8 +64,16 @@ for (const [name, fileCount, lineCount] of [
     const path = join(repository, `file-${String(index).padStart(3, '0')}.ts`);
     await writeFile(path, (await readFile(path, 'utf8')).replaceAll(' = ', ' = 1 + '));
   }
+  if (name === 'untracked') {
+    for (let index = 0; index < 500; index++) {
+      await writeFile(
+        join(repository, 'new-' + index + '.ts'),
+        'export const value = ' + index + ';\n',
+      );
+    }
+  }
   const markdownPath = join(repository, 'review.md');
-  if (name === 'markdown' || name === 'plan') {
+  if (name === 'markdown') {
     await writeFile(
       markdownPath,
       '# Startup review\n\nA complete first view.\n\n## Changes\n\n- Prepare the renderer.\n- Show the window.\n',
@@ -89,17 +98,21 @@ for (const [name, fileCount, lineCount] of [
       CODIFF_BENCHMARK_APP: appRoot,
       CODIFF_BENCHMARK_CAPTURE:
         values.capture && run === 0 ? join(values.capture, `${name}.png`) : '',
+      CODIFF_BENCHMARK_CASE: name,
       CODIFF_BENCHMARK_HOME: home,
       CODIFF_BENCHMARK_ORIGIN: String(Date.now()),
       CODIFF_BENCHMARK_OUTPUT: output,
       CODIFF_CONFIG_DIR: join(home, '.codiff'),
-      CODIFF_PLAN_FILE: name === 'plan' ? markdownPath : '',
       CODIFF_REPOSITORY_PATH: name === 'error' ? home : repository,
       ELECTRON_RENDERER_URL: '',
     };
     delete environment.ELECTRON_RUN_AS_NODE;
     await new Promise((resolveRun, reject) => {
-      const child = spawn(electron, [join(root, 'electron/benchmarks/startup.cjs')], {
+      const args = [join(root, 'electron/benchmarks/startup.cjs')];
+      if (name === 'inbox') {
+        args.push('--inbox');
+      }
+      const child = spawn(electron, args, {
         env: environment,
         stdio: ['ignore', 'ignore', 'pipe'],
       });
@@ -122,7 +135,8 @@ for (const [name, fileCount, lineCount] of [
       });
     });
     const sample = JSON.parse(await readFile(output, 'utf8'));
-    await rm(home, { force: true, recursive: true });
+    // The local Inbox reader may finish creating its SQLite files just after Electron exits.
+    await rm(home, { force: true, maxRetries: 3, recursive: true });
     if (run >= 0) {
       samples.push(sample);
     }

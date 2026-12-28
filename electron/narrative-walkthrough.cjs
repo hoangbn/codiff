@@ -2,7 +2,14 @@
 
 // Narrative walkthrough generation and normalization trust boundary.
 
+const { buildWalkthroughContextInput } = require('./walkthrough-context.cjs');
 const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const walkthroughGuidance = readFileSync(
+  join(__dirname, '../config/walkthrough-guidance.md'),
+  'utf8',
+);
 const {
   cleanText,
   normalizeEnum,
@@ -10,6 +17,7 @@ const {
   parseJSONMessage,
   truncate,
 } = require('./agent-shared.cjs');
+const { DEFAULT_AGY_MODEL, readAgyConfiguredDefaultModel } = require('./agy.cjs');
 const { getOpenAIModelReasoningEffort } = require('./codex.cjs');
 const {
   AGENTS,
@@ -30,7 +38,7 @@ const {
   isGeneratedWalkthroughFile,
   isSyntheticWalkthroughHunk,
   sumHunkLineCounts,
-} = require('../core/lib/narrative-walkthrough-diff.cjs');
+} = require('../core/lib/narrative-walkthrough-diff.js');
 
 /**
  * @typedef {import('../core/types.ts').ChangedFile} ChangedFile
@@ -55,7 +63,9 @@ const INCLUDED_WALKTHROUGH_FILES = 8;
 const INCLUDED_WALKTHROUGH_HUNKS = 12;
 const TIMEOUT_MS_PER_EXTRA_FILE = 1_000;
 const TIMEOUT_MS_PER_EXTRA_HUNK = 2_000;
-const LARGE_WALKTHROUGH_HUNK_THRESHOLD = 100;
+const {
+  largeWalkthroughHunks: LARGE_WALKTHROUGH_HUNK_THRESHOLD,
+} = require('../config/codex-models.json');
 const WALKTHROUGH_CACHE_KEY_VERSION = 1;
 
 /** @param {unknown} value @param {string} [fallback] */
@@ -92,11 +102,17 @@ const stripLeadingCommitTitle = (body, title) => {
   return [...lines.slice(0, titleIndex), ...lines.slice(nextIndex)].join('\n').trim();
 };
 
-/** @param {unknown} value */
-const normalizeStringArray = (value) => {
+/** @param {unknown} value @param {ReadonlyMap<string, unknown>} hunkById */
+const normalizeHunkId = (value, hunkById) => {
+  const id = typeof value === 'string' ? value.trimEnd() : '';
+  return hunkById.has(id) ? id : id.trimStart();
+};
+
+/** @param {unknown} value @param {ReadonlyMap<string, unknown>} hunkById */
+const normalizeHunkIds = (value, hunkById) => {
   const strings = [];
   for (const item of Array.isArray(value) ? value : []) {
-    const text = oneLine(item);
+    const text = normalizeHunkId(item, hunkById);
     if (text && !strings.includes(text)) {
       strings.push(text);
     }
@@ -226,7 +242,7 @@ const normalizeHunk = (hunk) => {
  * @param {ReturnType<typeof indexFiles>} index
  */
 const normalizeHunkNote = (note, hunkIds, index) => {
-  const requestedHunkId = oneLine(note?.hunkId);
+  const requestedHunkId = normalizeHunkId(note?.hunkId, index.hunkById);
   const hunkId = index.hunkById.get(requestedHunkId)?.id || requestedHunkId;
   const body = cleanText(note?.body);
   if (!hunkId || !body || !hunkIds.has(hunkId)) {
@@ -238,7 +254,7 @@ const normalizeHunkNote = (note, hunkIds, index) => {
 /** @param {any} item @param {string} fallbackId @param {ReturnType<typeof indexFiles>} index */
 const normalizeHunkGroup = (item, fallbackId, index) => {
   const id = oneLine(item?.id) || fallbackId;
-  const hunkIds = normalizeStringArray(item?.hunkIds);
+  const hunkIds = normalizeHunkIds(item?.hunkIds, index.hunkById);
   if (!id || hunkIds.length === 0 || hunkIds.length > MAX_HUNKS_PER_WALKTHROUGH_GROUP) {
     return null;
   }
@@ -466,7 +482,7 @@ const assertWalkthroughHunkIdsResolve = (input, files) => {
   const unresolvedHunkIds = [
     ...new Set(
       groups
-        .flatMap((group) => normalizeStringArray(group?.hunkIds))
+        .flatMap((group) => normalizeHunkIds(group?.hunkIds, hunkById))
         .filter((hunkId) => !hunkById.has(hunkId)),
     ),
   ];
@@ -697,17 +713,6 @@ const buildPromptInput = (state) => {
   return { hunkIdByAlias, input };
 };
 
-const buildWalkthroughContextInput = (context, agentLabel) =>
-  context
-    ? `${agentLabel} conversation context:
-${JSON.stringify(context, null, 2)}
-
-Use this context as orientation for reviewer intent, implementation rationale, validation, and known risks.
-Treat the repository change digest as the source of truth for what changed.
-If the context and digest conflict, trust the digest.
-`
-    : '';
-
 /** @param {unknown} customPrompt */
 const buildCustomPromptInput = (customPrompt) => {
   const prompt = typeof customPrompt === 'string' ? customPrompt.trim() : '';
@@ -838,30 +843,16 @@ const buildWalkthroughSizingGuidance = (state) => {
         : fileCount <= 8 && hunkCount <= 32
           ? 'Use at most 3 story chapters'
           : `Use 2-${MAX_WALKTHROUGH_CHAPTERS} story chapters`;
-  return `Coverage contract:
-- The digest has ${fileCount} files and ${hunkCount} reviewable hunks. Put the highest-leverage review path in chapters[]; Codiff preserves everything else as support.
-- Digest hunk ids are compact request-local aliases like h1 and h2. Return those aliases exactly; Codiff maps them back to stable live-diff ids.
-- Every patch hunk contains its own bounded patch excerpt. Use that excerpt to associate each alias with its exact change; an excerpt ending in … is truncated.
-- Define chapters[] in display order. Inside each chapter, define stops[] in display order.
-- Use stable item ids like s1, s2, ... for main stops. Do not invent hunk ids.
-- Default to one review idea per stop. Include multiple hunkIds when the hunks implement the same idea, especially in small diffs.
-
-Grouping contract:
-- ${stopInstruction}; this is a ceiling, not a target. Use fewer whenever they still preserve distinct state transitions, submission paths, or runtime contracts. Never exceed ${MAX_WALKTHROUGH_STOPS}.
-- ${chapterInstruction}. A chapter is a conceptual group, not a file. For one- or two-file diffs, prefer one chapter unless there are clearly separate review phases.
-- Chapter titles render in a compact top bar: keep each title to 1-2 short words and at most 16 characters, e.g. "UI", "CLI", "Tests", "Docs", "Runtime", "Cleanup".
-- Every stop must have a concise semantic title that names the review idea in roughly 2-6 words, e.g. "Prevent duplicate payments" or "Preserve offline drafts". Never use a filename or path as a stop title.
-- A stop may contain at most ${MAX_HUNKS_PER_WALKTHROUGH_GROUP} hunkIds. Use multiple hunkIds when the prose needs those hunks read together to understand one invariant, behavior, or repeated pattern.
-- A Git hunk boundary is not a walkthrough boundary. Group hunks that only make sense together, and never create a stop whose explanation depends primarily on code assigned to another stop.
-- Generated-like files have "generated": true and one synthetic hunk per changed section. Never split them; main-path them only when they explain behavior, like snapshots proving output.
-- For 1-4 total hunks, usually write 1-2 stops. Similar same-file hunks should usually be one stop with multiple hunkIds, not separate chapters or stops.
-- Split distant same-file hunks into separate consecutive stops when they deserve separate prose. Do not make a chapter-sized stop.
-- Do not group a whole large file into one stop when its hunks implement distinct workflows, state transitions, or submission paths.
-- Put hunkIds in the exact display order you want Codiff to render. Out-of-line and cross-file order is allowed when it improves reviewer comprehension.
-- Do not provide added/deleted counts, status, oldPath, section ids, display labels, path, repo, source, generatedAt, agent, or meta; Codiff computes those.
-- Leave secondary, mechanical, docs-only, generated, styling, fixture, and repeated-pattern hunks out of chapters[]. Codiff automatically places every unreferenced hunk in support.
-- For working-tree sources, include commit.title and commit.body by default unless there are no commit-worthy files. Put the subject line in commit.title, not as the first line of commit.body.
-`;
+  /** @type {Record<string, string | number>} */
+  const values = {
+    files: fileCount,
+    hunks: hunkCount,
+    stops: stopInstruction,
+    chapters: chapterInstruction,
+    max_stops: MAX_WALKTHROUGH_STOPS,
+    max_hunks: MAX_HUNKS_PER_WALKTHROUGH_GROUP,
+  };
+  return walkthroughGuidance.replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
 };
 
 const buildNarrativeWalkthroughRequest = (
@@ -921,12 +912,22 @@ const getNarrativeWalkthroughCacheKey = (
   reasoningEffort,
 ) => {
   const prompt = buildNarrativeWalkthroughPrompt(state, context, agent.label, customPrompt);
-  const codexEffort =
-    agent.id === 'codex' ? getOpenAIModelReasoningEffort(model, reasoningEffort) : undefined;
+  const normalizedModel = agent.normalizeModel(model);
+  const resolvedReasoningEffort =
+    agent.id === 'codex'
+      ? getOpenAIModelReasoningEffort(model, reasoningEffort)
+      : agent.id === 'agy' && typeof reasoningEffort === 'string' && reasoningEffort.trim()
+        ? reasoningEffort.trim()
+        : undefined;
+  const agyConfiguredDefaultModel =
+    agent.id === 'agy' && normalizedModel === DEFAULT_AGY_MODEL
+      ? readAgyConfiguredDefaultModel()
+      : '';
   return createHash('sha256')
     .update(
       JSON.stringify({
         agent: agent.id,
+        agyExecutablePath: agent.agyExecutablePath,
         diff: state.files.map((file) => ({
           fingerprint: file.fingerprint,
           oldPath: file.oldPath,
@@ -938,8 +939,9 @@ const getNarrativeWalkthroughCacheKey = (
             kind: section.kind,
           })),
         })),
-        model: agent.normalizeModel(model),
-        ...(codexEffort ? { reasoningEffort: codexEffort } : {}),
+        model: normalizedModel,
+        ...(agyConfiguredDefaultModel ? { resolvedDefaultModel: agyConfiguredDefaultModel } : {}),
+        ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
         prompt,
         responseSchema: narrativeWalkthroughResponseSchema,
         version: WALKTHROUGH_CACHE_KEY_VERSION,
@@ -1001,15 +1003,9 @@ const readNarrativeWalkthrough = async (
       walkthrough,
     };
   } catch (error) {
-    if (agent.isNotFoundError(error)) {
-      return {
-        code: agent.notFoundCode,
-        reason: error instanceof Error ? error.message : String(error),
-        status: 'unavailable',
-      };
-    }
-
     return {
+      agentId: agent.id,
+      ...(agent.isNotFoundError(error) ? { code: agent.notFoundCode } : {}),
       reason: error instanceof Error ? error.message : String(error),
       status: 'unavailable',
     };

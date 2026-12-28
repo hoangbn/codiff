@@ -18,19 +18,13 @@ const getWindowSourceTitle = (source) =>
           ? `${source.base}${source.symmetric ? '...' : '..'}${source.head}`
           : source.ref;
 
-/** @param {string} title */
-const getCodiffWindowTitle = (title) => `${title} · Codiff`;
-
-/** @param {string} planFile */
-const getPlanWindowTitle = (planFile) => getCodiffWindowTitle(basename(planFile));
-
 /**
  * @param {WindowRepositoryState} state
  */
 const getRepositoryWindowTitle = (state) => {
   // Use the resolved source so aliases such as HEAD and a PR URL become the view the user opened.
   const sourceTitle = getWindowSourceTitle(state.source);
-  return getCodiffWindowTitle(`${basename(state.root)}${sourceTitle ? `/${sourceTitle}` : ''}`);
+  return `${basename(state.root)}${sourceTitle ? `/${sourceTitle}` : ''}`;
 };
 
 /**
@@ -48,7 +42,6 @@ const restoreRepositoryWindowTitleAfterLoad = async (target, initialRepositorySt
 };
 
 module.exports = {
-  getPlanWindowTitle,
   getRepositoryWindowTitle,
   restoreRepositoryWindowTitleAfterLoad,
 };

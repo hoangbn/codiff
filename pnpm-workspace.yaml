@@ -6,7 +6,6 @@ packages:
 
 allowBuilds:
   '@google/genai': false
-  '@nkzw/mdx-editor': true
   '@swc/core': true
   better-sqlite3: true
   electron: true
@@ -26,27 +25,46 @@ minimumReleaseAgeExclude:
   - void
   - '@pierre/*'
   - '@cloudflare/workers-types@5.20261117.1'
+  - '@oxc-transform-react/binding-android-arm-eabi@0.164.0'
+  - '@oxc-transform-react/binding-android-arm64@0.164.0'
+  - '@oxc-transform-react/binding-darwin-arm64@0.164.0'
+  - '@oxc-transform-react/binding-darwin-x64@0.164.0'
+  - '@oxc-transform-react/binding-freebsd-x64@0.164.0'
+  - '@oxc-transform-react/binding-linux-arm-gnueabihf@0.164.0'
+  - '@oxc-transform-react/binding-linux-arm-musleabihf@0.164.0'
+  - '@oxc-transform-react/binding-linux-arm64-gnu@0.164.0'
+  - '@oxc-transform-react/binding-linux-arm64-musl@0.164.0'
+  - '@oxc-transform-react/binding-linux-ppc64-gnu@0.164.0'
+  - '@oxc-transform-react/binding-linux-riscv64-gnu@0.164.0'
+  - '@oxc-transform-react/binding-linux-riscv64-musl@0.164.0'
+  - '@oxc-transform-react/binding-linux-s390x-gnu@0.164.0'
+  - '@oxc-transform-react/binding-linux-x64-gnu@0.164.0'
+  - '@oxc-transform-react/binding-linux-x64-musl@0.164.0'
+  - '@oxc-transform-react/binding-openharmony-arm64@0.164.0'
+  - '@oxc-transform-react/binding-win32-arm64-msvc@0.164.0'
+  - '@oxc-transform-react/binding-win32-ia32-msvc@0.164.0'
+  - '@oxc-transform-react/binding-win32-x64-msvc@0.164.0'
+  - '@vitejs/plugin-react@6.4.0'
+  - lucide-react@1.95.0
+  - miniflare@5.20261217.1
+  - oxc-transform-react@0.164.0
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@1.6.0
-  vite-plus: 1.6.0
-  vitest: 5.1.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
+  vitest: 5.1.2
 nodeLinker: hoisted
 onlyBuiltDependencies:
-  - '@nkzw/mdx-editor'
   - '@swc/core'
   - electron
   - electron-winstaller
   - unrs-resolver
 overrides:
-  extract-zip>yauzl: ^3.4.0
   vite@*: 'catalog:'
+# Perfectionist uses typescript-eslint, which still requires the TypeScript 6 API.
+packageExtensions:
+  eslint-plugin-perfectionist@5:
+    dependencies:
+      typescript: ^6.0.3
 patchedDependencies:
-  '@pierre/diffs@1.6.4': patches/@pierre__diffs@1.6.4.patch
-  native-keymap@3.3.9: patches/native-keymap@3.3.9.patch
-peerDependencyRules:
-  allowAny:
-    - vite
-    - vitest
-  allowedVersions:
-    vite: '*'
-    vitest: '*'
+  '@pierre/diffs@1.7.3': patches/@pierre__diffs@1.7.3.patch
+  native-keymap@3.5.0: patches/native-keymap@3.5.0.patch

@@ -10,7 +10,6 @@ import { getReviewSource, parseArguments, resolvePullRequestTargetUrl } from './
 
 const require = createRequire(import.meta.url);
 const { shareWalkthroughFile } = require('../electron/headless-walkthrough-share.cjs');
-const { sharePlanFile } = require('../electron/headless-plan-share.cjs');
 
 const openExternal = (url) =>
   new Promise((resolveOpen, reject) => {
@@ -32,7 +31,6 @@ const openExternal = (url) =>
 const rawArgs = process.argv.slice(2);
 const forwardedArgs = [];
 let openResult = false;
-let planFile = '';
 let walkthroughFile = '';
 
 for (let index = 0; index < rawArgs.length; index += 1) {
@@ -46,15 +44,6 @@ for (let index = 0; index < rawArgs.length; index += 1) {
     walkthroughFile = arg.slice('--file='.length);
     continue;
   }
-  if (arg === '--plan') {
-    planFile = rawArgs[index + 1] || '';
-    index += 1;
-    continue;
-  }
-  if (arg.startsWith('--plan=')) {
-    planFile = arg.slice('--plan='.length);
-    continue;
-  }
   if (arg === '--open') {
     openResult = true;
     continue;
@@ -62,23 +51,18 @@ for (let index = 0; index < rawArgs.length; index += 1) {
   forwardedArgs.push(arg);
 }
 
-if (!walkthroughFile && !planFile) {
-  process.stderr.write('share-codiff: missing --file <path> or --plan <path>.\n');
+const parsed = parseArguments(forwardedArgs);
+if (!walkthroughFile) {
+  process.stderr.write('share-codiff: missing --file <path>.\n');
   process.exit(1);
 }
 
-const walkthroughFilePath = walkthroughFile ? resolve(walkthroughFile) : '';
-const planFilePath = planFile ? resolve(planFile) : '';
-if (walkthroughFilePath && !existsSync(walkthroughFilePath)) {
+const walkthroughFilePath = resolve(walkthroughFile);
+if (!existsSync(walkthroughFilePath)) {
   process.stderr.write(`share-codiff: walkthrough file not found at ${walkthroughFilePath}.\n`);
   process.exit(1);
 }
-if (planFilePath && (!existsSync(planFilePath) || !/\.md$/i.test(planFilePath))) {
-  process.stderr.write(`share-codiff: plan file not found or not Markdown: ${planFilePath}.\n`);
-  process.exit(1);
-}
 
-const parsed = parseArguments(forwardedArgs);
 let pullRequestUrl = parsed.pullRequestUrl;
 if (!pullRequestUrl && (parsed.pullRequestBranch || parsed.pullRequestNumber != null)) {
   try {
@@ -86,6 +70,7 @@ if (!pullRequestUrl && (parsed.pullRequestBranch || parsed.pullRequestNumber != 
       branch: parsed.pullRequestBranch,
       number: parsed.pullRequestNumber,
       provider: parsed.pullRequestProvider,
+      remote: parsed.remote,
       repositoryPath: parsed.requestedPath,
       url: pullRequestUrl,
     });
@@ -104,35 +89,16 @@ const source = getReviewSource({
 }) ?? { type: 'working-tree' };
 
 try {
-  const sessionId =
-    parsed.agentBackend === 'claude'
-      ? parsed.claudeSessionId
-      : parsed.agentBackend === 'opencode'
-        ? parsed.opencodeSessionId
-        : parsed.agentBackend === 'pi'
-          ? parsed.piSessionId
-          : parsed.codexSessionId;
-  const url = planFilePath
-    ? await sharePlanFile({
-        agent: parsed.agentBackend ?? undefined,
-        codiffVersion: packageJson.version,
-        forcePublic: parsed.public,
-        openExternal,
-        planFile: planFilePath,
-        repositoryPath: parsed.requestedPath,
-        serviceUrlOverride: process.env.CODIFF_SHARE_SERVER_URL,
-        sessionId: sessionId ?? undefined,
-      })
-    : await shareWalkthroughFile({
-        agent: parsed.agentBackend ?? undefined,
-        codiffVersion: packageJson.version,
-        forcePublic: parsed.public,
-        openExternal,
-        repositoryPath: parsed.requestedPath,
-        serviceUrlOverride: process.env.CODIFF_SHARE_SERVER_URL,
-        source,
-        walkthroughFile: walkthroughFilePath,
-      });
+  const url = await shareWalkthroughFile({
+    agent: parsed.agentBackend ?? undefined,
+    codiffVersion: packageJson.version,
+    forcePublic: parsed.public,
+    openExternal,
+    repositoryPath: parsed.requestedPath,
+    serviceUrlOverride: process.env.CODIFF_SHARE_SERVER_URL,
+    source,
+    walkthroughFile: walkthroughFilePath,
+  });
   if (openResult) {
     await openExternal(url);
   }

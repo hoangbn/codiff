@@ -1,27 +1,37 @@
+import type { DiffsTheme } from '@pierre/diffs';
+
+export type CodeTheme = NonNullable<DiffsTheme['zed']>;
+export type CodeThemeSetting = string | { dark?: string; light?: string };
+
 export type CodiffDiffStyle = 'split' | 'unified';
 export type CodiffTheme = 'system' | 'light' | 'dark';
-export type CodiffAgentBackend = 'codex' | 'claude' | 'opencode' | 'pi';
+export type CodiffAgentBackend = 'codex' | 'claude' | 'opencode' | 'pi' | 'agy';
 
 export type CodiffSettings = {
   agentBackend: CodiffAgentBackend;
+  agyModel: string;
+  agyReasoningEffort: string;
   checkForUpdates: boolean;
   claudeModel: string;
   codeFontFamily: string;
   codeFontSize: number;
+  codeTheme: CodeThemeSetting;
   copyCommentsOnClose: boolean;
+  defaultView: 'review' | 'inbox';
   diffStyle: CodiffDiffStyle;
   editorCommand: string;
   expandUnchanged: boolean;
+  interface?: 'app' | 'tui';
   lastRepositoryPath: string;
   openAIModel: string;
   openAIReasoningEffort: string;
   opencodeModel: string;
   piModel: string;
+  productionFirst: boolean;
   renderMarkdownAs: 'preview' | 'source';
   reviewCommentsPrefix: string;
   showOutdated: boolean;
   showWhitespace: boolean;
-  sidebarPosition: 'left' | 'right';
   theme: CodiffTheme;
   walkthroughPrompt: string;
   wordWrap: boolean;
@@ -48,11 +58,16 @@ export type CodiffKeymap = {
   prevSearchMatch: KeyCombo;
   shortcutsHelp: KeyCombo;
   submitComment: KeyCombo;
+  switchToInbox: KeyCombo;
+  switchToReview: KeyCombo;
   toggleSidebar: KeyCombo;
+  toggleViewed: string;
   toggleWordWrap: KeyCombo;
 };
 
 export type CodiffConfig = {
+  /** Resolved desktop theme sent to the renderer, separate from persisted settings. */
+  codeTheme?: CodeTheme;
   keymap: CodiffKeymap;
   settings: CodiffSettings;
 };

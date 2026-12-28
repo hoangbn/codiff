@@ -16,7 +16,7 @@ const {
 /**
  * @typedef {import('../../core/types.ts').CodiffLaunchOptions} CodiffLaunchOptions
  * @typedef {{direction: string; name: string; owner: string; repo: string}} GitHubRemote
- * @typedef {{launchOptions: CodiffLaunchOptions; pullRequestNumber: number | null; repositoryPath: string | null}} ParsedCommandLineArguments
+ * @typedef {{launchOptions: CodiffLaunchOptions; pullRequestNumber: number | null; pullRequestProvider?: 'github' | 'gitlab'; remote?: string; repositoryPath: string | null}} ParsedCommandLineArguments
  */
 
 const commitHashPattern = /^[0-9a-f]{4,64}$/i;
@@ -105,10 +105,6 @@ const getReviewProviderMarker = (arg) =>
  * @param {string} arg */
 const parsePullRequestUrlArgument = (arg) => parseReviewUrl(arg)?.url ?? null;
 
-/** @param {string} repositoryPath @param {number} number */
-const resolvePullRequestUrl = (repositoryPath, number, provider) =>
-  resolveReviewUrl(repositoryPath, number, provider);
-
 /** @param {ReadonlyArray<string>} [commandLine] @returns {ParsedCommandLineArguments} */
 const parseCommandLineArguments = (commandLine = process.argv) => {
   const args = commandLine.slice(process.defaultApp ? 2 : 1);
@@ -117,6 +113,7 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
     allowPositionals: true,
     args,
     options: {
+      inbox: { type: 'boolean', short: 'i' },
       'apply-update': {
         type: 'boolean',
       },
@@ -133,6 +130,15 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
       agent: {
         type: 'string',
       },
+      'agy-data-dir': {
+        type: 'string',
+      },
+      'agy-executable-path': {
+        type: 'string',
+      },
+      'agy-session': {
+        type: 'string',
+      },
       'claude-session': {
         type: 'string',
       },
@@ -142,13 +148,8 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
       'opencode-session': {
         type: 'string',
       },
+      remote: { type: 'string' },
       'pi-session': {
-        type: 'string',
-      },
-      'plan-file': {
-        type: 'string',
-      },
-      'plan-result-file': {
         type: 'string',
       },
       'walkthrough-context': {
@@ -176,16 +177,9 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
   let sourceCandidate = null;
   let rangeCandidate = null;
   const reviewPositionals = [];
-  const requestedPlanFilePath =
-    (typeof values['plan-file'] === 'string' ? values['plan-file'] : '') ||
-    (useEnvironment ? process.env.CODIFF_PLAN_FILE || '' : '');
 
   for (let index = 0; index < positionals.length; index += 1) {
     const arg = positionals[index];
-    if (requestedPlanFilePath) {
-      repositoryPath ??= arg;
-      continue;
-    }
     const parsedPullRequestUrl = parsePullRequestUrlArgument(arg);
     if (parsedPullRequestUrl) {
       providerSourceCount += 1;
@@ -229,9 +223,7 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
     reviewPositionals.push(arg);
   }
 
-  const positionalInputs = requestedPlanFilePath
-    ? { repositoryPath, sourceCandidates: [] }
-    : getReviewPositionals(reviewPositionals);
+  const positionalInputs = getReviewPositionals(reviewPositionals);
   repositoryPath = positionalInputs.repositoryPath ?? null;
   sourceCandidate = positionalInputs.sourceCandidates[0] ?? null;
   rangeCandidate = sourceCandidate && parseRangeArgument(sourceCandidate) ? sourceCandidate : null;
@@ -275,12 +267,11 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
     : null;
   const envPullRequestUrl = useEnvironment ? process.env.CODIFF_PULL_REQUEST_URL || '' : '';
   const envReviewProvider = useEnvironment ? process.env.CODIFF_REVIEW_PROVIDER || '' : '';
+  const envAgySessionId = useEnvironment ? process.env.CODIFF_AGY_SESSION_ID || '' : '';
   const envCodexSessionId = useEnvironment ? process.env.CODIFF_CODEX_SESSION_ID || '' : '';
   const envClaudeSessionId = useEnvironment ? process.env.CODIFF_CLAUDE_SESSION_ID || '' : '';
   const envOpenCodeSessionId = useEnvironment ? process.env.CODIFF_OPENCODE_SESSION_ID || '' : '';
   const envPiSessionId = useEnvironment ? process.env.CODIFF_PI_SESSION_ID || '' : '';
-  const envPlanFilePath = useEnvironment ? process.env.CODIFF_PLAN_FILE || '' : '';
-  const envPlanResultFilePath = useEnvironment ? process.env.CODIFF_PLAN_RESULT_FILE || '' : '';
   const envAgentBackend = useEnvironment ? process.env.CODIFF_AGENT_BACKEND || '' : '';
   const envWalkthroughContextPath = useEnvironment
     ? process.env.CODIFF_WALKTHROUGH_CONTEXT || ''
@@ -289,6 +280,16 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
   const envWalkthroughResultFilePath = useEnvironment
     ? process.env.CODIFF_WALKTHROUGH_RESULT_FILE || ''
     : '';
+  const agySessionId =
+    (typeof values['agy-session'] === 'string' ? values['agy-session'] : '') ||
+    envAgySessionId ||
+    undefined;
+  const agyExecutablePath =
+    (typeof values['agy-executable-path'] === 'string' ? values['agy-executable-path'] : '') ||
+    (useEnvironment ? process.env.CODIFF_AGY_PATH?.trim() : '');
+  const agyDataDir =
+    (typeof values['agy-data-dir'] === 'string' ? values['agy-data-dir'] : '') ||
+    (useEnvironment ? process.env.ANTIGRAVITY_APP_DATA_DIR?.trim() : '');
   const codexSessionId =
     (typeof values['codex-session'] === 'string' ? values['codex-session'] : '') ||
     envCodexSessionId ||
@@ -305,18 +306,14 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
     (typeof values['pi-session'] === 'string' ? values['pi-session'] : '') ||
     envPiSessionId ||
     undefined;
-  const planFilePath = requestedPlanFilePath || envPlanFilePath || undefined;
-  const planResultFilePath =
-    (typeof values['plan-result-file'] === 'string' ? values['plan-result-file'] : '') ||
-    envPlanResultFilePath ||
-    undefined;
   const rawAgentBackend =
     (typeof values.agent === 'string' ? values.agent : '') || envAgentBackend || '';
   const agentBackend =
     rawAgentBackend === 'codex' ||
     rawAgentBackend === 'claude' ||
     rawAgentBackend === 'opencode' ||
-    rawAgentBackend === 'pi'
+    rawAgentBackend === 'pi' ||
+    rawAgentBackend === 'agy'
       ? rawAgentBackend
       : undefined;
   const walkthroughContextPath =
@@ -352,14 +349,17 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
   );
   return {
     launchOptions: {
+      ...(values.inbox ? { inbox: true } : {}),
+      ...(sourcePullRequestNumber && values.remote === undefined ? { reviewByNumber: true } : {}),
       ...(values['apply-update'] === true ? { applyUpdate: true } : {}),
       ...(agentBackend ? { agentBackend } : {}),
+      ...(agyExecutablePath ? { agyExecutablePath: resolve(agyExecutablePath) } : {}),
+      ...(agySessionId ? { agySessionId } : {}),
+      ...(agySessionId && agyDataDir ? { agyDataDir: resolve(agyDataDir) } : {}),
       ...(claudeSessionId ? { claudeSessionId } : {}),
       ...(codexSessionId ? { codexSessionId } : {}),
       ...(opencodeSessionId ? { opencodeSessionId } : {}),
       ...(piSessionId ? { piSessionId } : {}),
-      ...(planFilePath ? { planFile: resolve(planFilePath) } : {}),
-      ...(planResultFilePath ? { planResultFile: resolve(planResultFilePath) } : {}),
       repositoryPathProvided,
       source:
         sourceRange && sourcePullRequestNumber == null
@@ -397,6 +397,7 @@ const parseCommandLineArguments = (commandLine = process.argv) => {
         : {}),
     },
     pullRequestNumber: sourcePullRequestNumber,
+    ...(typeof values.remote === 'string' ? { remote: values.remote } : {}),
     ...(sourceReviewProvider ? { pullRequestProvider: sourceReviewProvider } : {}),
     repositoryPath,
   };
@@ -408,8 +409,11 @@ const getCommandLineRepositoryPath = (commandLine = process.argv) =>
 
 /** @param {ReadonlyArray<string>} [commandLine] @param {string} [fallbackPath] @returns {CodiffLaunchOptions} */
 const getCommandLineLaunchOptions = (commandLine = process.argv, fallbackPath = process.cwd()) => {
-  const { launchOptions, pullRequestNumber, pullRequestProvider, repositoryPath } =
+  const { launchOptions, pullRequestNumber, pullRequestProvider, remote, repositoryPath } =
     parseCommandLineArguments(commandLine);
+  if (remote !== undefined && (!remote || pullRequestNumber == null || launchOptions.source)) {
+    throw new Error('Use --remote <name> with a numbered pull or merge request.');
+  }
   if (pullRequestNumber == null || launchOptions.source) {
     return launchOptions;
   }
@@ -418,7 +422,7 @@ const getCommandLineLaunchOptions = (commandLine = process.argv, fallbackPath = 
     ...launchOptions,
     source: {
       type: 'pull-request',
-      url: resolvePullRequestUrl(
+      url: resolveReviewUrl(
         resolve(
           (commandLine === process.argv ? process.env.CODIFF_REPOSITORY_PATH : '') ||
             repositoryPath ||
@@ -426,6 +430,7 @@ const getCommandLineLaunchOptions = (commandLine = process.argv, fallbackPath = 
         ),
         pullRequestNumber,
         pullRequestProvider ?? undefined,
+        remote,
       ),
       ...(pullRequestProvider ? { provider: pullRequestProvider } : {}),
     },
@@ -453,8 +458,7 @@ const getInitialRepositoryPath = (
     !environment.CODIFF_REPOSITORY_PATH &&
     !launchOptions.repositoryPathProvided &&
     !launchOptions.source &&
-    !launchOptions.walkthrough &&
-    !launchOptions.planFile
+    !launchOptions.walkthrough
   ) {
     return resolve(lastRepositoryPath);
   }
@@ -462,12 +466,17 @@ const getInitialRepositoryPath = (
   return launchPath;
 };
 
-const getLaunchOptions = () => getCommandLineLaunchOptions();
+// Capture the invoking shell's override before Electron starts serving other launches.
+const takeLaunchOptions = () => {
+  const options = getCommandLineLaunchOptions();
+  delete process.env.CODIFF_AGY_PATH;
+  return options;
+};
 
 module.exports = {
   getInitialRepositoryPath,
   getCommandLineLaunchOptions,
   getCommandLineRepositoryPath,
-  getLaunchOptions,
+  takeLaunchOptions,
   getLaunchPath,
 };

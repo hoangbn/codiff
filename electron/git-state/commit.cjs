@@ -123,10 +123,16 @@ const resolveRangeEndpoint = async (repoRoot, ref) => {
 /**
  * Resolve a `base...head` (symmetric -> merge-base) or `base..head` range to the
  * concrete (oldRef, newRef) pair the commit helpers diff against.
- * @param {string} repoRoot @param {string} base @param {string} head @param {boolean} symmetric
+ * @param {string} repoRoot @param {RangeSource} source
  * @returns {Promise<{ newRef: string; oldRef: string }>}
  */
-const resolveRangeRefs = async (repoRoot, base, head, symmetric) => {
+const resolveRangeRefs = async (repoRoot, { base, head, symmetric, resolved }) => {
+  if (
+    resolved &&
+    [resolved.oldRef, resolved.newRef].every((ref) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref))
+  ) {
+    return resolved;
+  }
   const newRef = await resolveRangeEndpoint(repoRoot, head);
   const oldRef = symmetric
     ? (
@@ -277,16 +283,10 @@ const resolveComparisonSource = async (repoRoot, source) => {
   }
 
   if (source.type === 'range') {
-    const { newRef, oldRef } = await resolveRangeRefs(
-      repoRoot,
-      source.base,
-      source.head,
-      source.symmetric,
-    );
+    const resolved = await resolveRangeRefs(repoRoot, source);
     return {
-      newRef,
-      oldRef,
-      source,
+      ...resolved,
+      source: { ...source, resolved },
       sourceLabel: 'range',
     };
   }
@@ -470,81 +470,9 @@ const readCommitSectionContent = (launchPath, ref, requestedPath, options = {}) 
 const readCommitImageContent = (launchPath, ref, requestedPath) =>
   readComparisonSourceImageContent(launchPath, { ref, type: 'commit' }, requestedPath);
 
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric
- * @param {{showWhitespace?: boolean}} [options]
- * @returns {Promise<RepositoryState>}
- */
-const readRangeState = (launchPath, base, head, symmetric, options = {}) =>
-  readComparisonSourceState(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    options,
-  );
-
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric @param {string} requestedPath @param {{encoding?: BufferEncoding, force?: boolean; showWhitespace?: boolean}} [options]
- */
-const readRangeSectionContent = (launchPath, base, head, symmetric, requestedPath, options = {}) =>
-  readComparisonSourceSectionContent(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    requestedPath,
-    options,
-  );
-
-/**
- * @param {string} launchPath @param {string} base @param {string} head @param {boolean} symmetric @param {string} requestedPath
- * @returns {Promise<DiffImageContentResult>}
- */
-const readRangeImageContent = (launchPath, base, head, symmetric, requestedPath) =>
-  readComparisonSourceImageContent(
-    launchPath,
-    {
-      base,
-      head,
-      symmetric,
-      type: 'range',
-    },
-    requestedPath,
-  );
-
 /** @param {string} launchPath @param {string | BranchSource | BranchDiffSource} input @param {{showWhitespace?: boolean}} [options] @returns {Promise<RepositoryState>} */
 const readBranchState = (launchPath, input, options = {}) =>
   readComparisonSourceState(launchPath, normalizeBranchSourceInput(input), options);
-
-/**
- * @param {string} launchPath
- * @param {string | BranchSource | BranchDiffSource} input
- * @param {string} requestedPath
- * @param {{force?: boolean; showWhitespace?: boolean}} [options]
- */
-const readBranchSectionContent = (launchPath, input, requestedPath, options = {}) =>
-  readComparisonSourceSectionContent(
-    launchPath,
-    normalizeBranchSourceInput(input),
-    requestedPath,
-    options,
-  );
-
-/**
- * @param {string} launchPath
- * @param {string | BranchSource | BranchDiffSource} input
- * @param {string} requestedPath
- * @returns {Promise<DiffImageContentResult>}
- */
-const readBranchImageContent = (launchPath, input, requestedPath) =>
-  readComparisonSourceImageContent(launchPath, normalizeBranchSourceInput(input), requestedPath);
 
 /**
  * Reduce a `branch-working-tree` input (which may or may not already carry a
@@ -800,9 +728,8 @@ const listRepositoryHistory = async (launchPath, limit = 200, ref = 'HEAD') => {
 
 module.exports = {
   withBranchWorkingTreeContent,
+  resolveRangeRefs,
   listRepositoryHistory,
-  readBranchImageContent,
-  readBranchSectionContent,
   readBranchState,
   readBranchWorkingTreeImageContent,
   readBranchWorkingTreeSectionContent,
@@ -811,7 +738,7 @@ module.exports = {
   readCommitSectionContent,
   readCommitState,
   readResolvedCommitState,
-  readRangeImageContent,
-  readRangeSectionContent,
-  readRangeState,
+  readComparisonSourceImageContent,
+  readComparisonSourceSectionContent,
+  readComparisonSourceState,
 };

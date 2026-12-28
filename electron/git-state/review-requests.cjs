@@ -3,7 +3,7 @@
 const { parseRemoteUrl, parseReviewRemotes, parseReviewUrl } = require('../review-source.cjs');
 const { git, gitOrEmpty } = require('./common.cjs');
 const { glabApi } = require('./merge-request.cjs');
-const { ghApi } = require('./pull-request.cjs');
+const { ghApi, githubOperation } = require('./pull-request.cjs');
 
 /** @typedef {import('../../core/types.ts').ReviewProject} ReviewProject */
 /** @typedef {import('../../core/types.ts').ReviewRequestListQuery} ReviewRequestListQuery */
@@ -62,10 +62,10 @@ const readReviewProjects = async (repoRoot) => {
 };
 
 /**
- * @param {{url: string; title: string; updatedAt: string; state: ReviewRequestSummary['state']; draft?: boolean; author?: string}} entry
+ * @param {{url: string; title: string; updatedAt: string; state: ReviewRequestSummary['state']; draft?: boolean; author?: string; headSha?: string}} entry
  * @returns {ReviewRequestSummary | null}
  */
-const normalizeEntry = ({ url, title, updatedAt, state, draft, author }) => {
+const normalizeEntry = ({ url, title, updatedAt, state, draft, author, headSha }) => {
   const parsed = parseReviewUrl(url);
   const timestamp = Date.parse(updatedAt);
   if (!parsed || !Number.isFinite(timestamp)) {
@@ -73,6 +73,7 @@ const normalizeEntry = ({ url, title, updatedAt, state, draft, author }) => {
   }
   return {
     author,
+    ...(headSha ? { headSha } : {}),
     draft: state === 'open' && Boolean(draft),
     source: {
       host: parsed.host,
@@ -88,8 +89,8 @@ const normalizeEntry = ({ url, title, updatedAt, state, draft, author }) => {
   };
 };
 
-const pullRequestFields = 'number title url updatedAt state isDraft author { login }';
-const connectionFields = 'pageInfo { hasNextPage endCursor }';
+const LIST_QUERY = githubOperation('list-pull-requests');
+const SEARCH_QUERY = githubOperation('search-pull-requests');
 
 /**
  * @param {string} repoRoot
@@ -120,6 +121,7 @@ const listGitHubRequests = async (repoRoot, project, { cursor, filter, search, s
     const summary = normalizeEntry({
       author: entry.user?.login,
       draft: entry.draft,
+      headSha: entry.head?.sha,
       state,
       title: entry.title,
       updatedAt: entry.updated_at,
@@ -132,12 +134,7 @@ const listGitHubRequests = async (repoRoot, project, { cursor, filter, search, s
   const field = sort === 'updated' ? 'UPDATED_AT' : 'CREATED_AT';
   const payload = search
     ? {
-        query: `query($search: String!, $after: String, $first: Int!) {
-          search(type: ISSUE, query: $search, after: $after, first: $first) {
-            nodes { ... on PullRequest { ${pullRequestFields} } }
-            ${connectionFields}
-          }
-        }`,
+        query: SEARCH_QUERY,
         variables: {
           after: cursor,
           first: PAGE_SIZE,
@@ -159,14 +156,7 @@ const listGitHubRequests = async (repoRoot, project, { cursor, filter, search, s
         },
       }
     : {
-        query: `query($owner: String!, $name: String!, $states: [PullRequestState!], $order: IssueOrder!, $after: String, $first: Int!) {
-          repository(owner: $owner, name: $name) {
-            pullRequests(states: $states, orderBy: $order, after: $after, first: $first) {
-              nodes { ${pullRequestFields} }
-              ${connectionFields}
-            }
-          }
-        }`,
+        query: LIST_QUERY,
         variables: {
           after: cursor,
           first: PAGE_SIZE,
@@ -190,6 +180,7 @@ const listGitHubRequests = async (repoRoot, project, { cursor, filter, search, s
     const summary = normalizeEntry({
       author: entry.author?.login,
       draft: entry.isDraft,
+      headSha: entry.headRefOid,
       state: entry.state === 'MERGED' ? 'merged' : entry.state === 'CLOSED' ? 'closed' : 'open',
       title: entry.title,
       updatedAt: entry.updatedAt,

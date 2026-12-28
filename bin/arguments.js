@@ -17,9 +17,33 @@ export const flagDefinitions = [
     type: 'boolean',
   },
   {
-    argument: '<codex|claude|opencode|pi>',
+    name: 'inbox',
+    short: 'i',
+    type: 'boolean',
+    description: 'Open the Inbox.',
+  },
+  {
+    name: 'app',
+    short: 'a',
+    type: 'boolean',
+    description: 'Open the desktop app for this review.',
+  },
+  {
+    name: 'tui',
+    short: 't',
+    type: 'boolean',
+    description: 'Open the terminal for this review (--terminal also works).',
+  },
+  {
+    argument: '<codex|claude|opencode|pi|agy>',
     description: 'Override the agent backend for this session.',
     name: 'agent',
+    type: 'string',
+  },
+  {
+    argument: '<id>',
+    description: 'Attach Antigravity session metadata to a walkthrough.',
+    name: 'agy-session',
     type: 'string',
   },
   {
@@ -70,14 +94,13 @@ export const flagDefinitions = [
     type: 'string',
   },
   {
-    argument: '<file>',
-    consumesSource: true,
-    description: 'Edit a Markdown plan and wait until it is handed back.',
-    name: 'plan',
+    argument: '<name>',
+    description: 'Use a named Git remote for a numbered pull or merge request.',
+    name: 'remote',
     type: 'string',
   },
   {
-    description: 'Share a walkthrough or a --plan file, then print its URL.',
+    description: 'Share a walkthrough, then print its URL.',
     name: 'share',
     type: 'boolean',
   },
@@ -111,6 +134,11 @@ export const flagDefinitions = [
     type: 'string',
   },
   {
+    description: 'Serve a private local review and print its URL.',
+    name: 'web',
+    type: 'boolean',
+  },
+  {
     description: 'Print the narrative walkthrough authoring guide and schema, then exit.',
     name: 'walkthrough-guide',
     type: 'boolean',
@@ -118,20 +146,23 @@ export const flagDefinitions = [
 ];
 
 const usageExamples = [
+  { command: 'codiff inbox list --json', description: 'Query the local Inbox.' },
   { command: 'codiff', description: 'Review staged and unstaged changes.' },
   { command: 'codiff /path/to/repo', description: 'Review changes in a specific repository.' },
+  { command: 'codiff --tui [target]', description: 'Open a terminal review.' },
   { command: 'codiff main', description: 'Review the current branch against main.' },
   { command: 'codiff a1b2c3d', description: 'Review a specific commit.' },
   { command: "codiff '#75'", description: 'Review pull request #75.' },
   { command: 'codiff pr 75', description: 'Review pull request #75 (alternate syntax).' },
+  { command: 'codiff pr 75 --remote upstream', description: 'Review #75 on the upstream remote.' },
   {
     command: 'codiff pr owner:feature',
     description: 'Review the open pull request for a branch.',
   },
   { command: 'codiff mr 75', description: 'Review GitLab merge request !75.' },
   { command: 'codiff update', description: 'Update Codiff to the latest release.' },
-  { command: 'codiff --plan plan.md', description: 'Edit a plan and wait for handoff.' },
-  { command: 'codiff --plan plan.md --share', description: 'Share a Markdown plan.' },
+  { command: 'codiff setup rex', description: 'Open terminal reviews in Rex with shift+cmd+r.' },
+  { command: 'codiff setup skill', description: 'Install the Codiff skill for your agents.' },
   { command: 'codiff -w', description: 'Walk through local changes, or HEAD when clean.' },
   { command: 'codiff -w a1b2c3d', description: 'Generate a narrative walkthrough for a commit.' },
   { command: 'codiff --share', description: 'Share local changes, or HEAD when clean.' },
@@ -285,10 +316,17 @@ const getReviewProviderMarker = (arg) =>
 // Store the canonical form so pasted review tabs, queries and anchors never reach the Git layer.
 const parsePullRequestUrlArgument = (arg) => parseReviewUrl(arg)?.url ?? null;
 
-export const resolvePullRequestUrl = (repositoryPath, number, provider) =>
-  resolveReviewUrl(repositoryPath, number, provider);
+export const resolvePullRequestUrl = (repositoryPath, number, provider, remote) =>
+  resolveReviewUrl(repositoryPath, number, provider, remote);
 
-export const resolvePullRequestTargetUrl = ({ branch, number, provider, repositoryPath, url }) => {
+export const resolvePullRequestTargetUrl = ({
+  branch,
+  number,
+  provider,
+  remote = undefined,
+  repositoryPath,
+  url,
+}) => {
   if (url) {
     return url;
   }
@@ -323,7 +361,7 @@ export const resolvePullRequestTargetUrl = ({ branch, number, provider, reposito
     }
     throw new Error(notFoundMessage);
   }
-  return number != null ? resolvePullRequestUrl(repositoryPath, number, provider) : null;
+  return number != null ? resolvePullRequestUrl(repositoryPath, number, provider, remote) : null;
 };
 
 export const parseArguments = (args) => {
@@ -338,6 +376,7 @@ export const parseArguments = (args) => {
   let commitRef = typeof values.commit === 'string' ? values.commit : null;
   validateSourceFlags(tokens);
   let branchRef = typeof values.branch === 'string' ? values.branch : null;
+  const agySessionId = typeof values['agy-session'] === 'string' ? values['agy-session'] : null;
   const codexSessionId =
     typeof values['codex-session'] === 'string' ? values['codex-session'] : null;
   const claudeSessionId =
@@ -345,7 +384,6 @@ export const parseArguments = (args) => {
   const opencodeSessionId =
     typeof values['opencode-session'] === 'string' ? values['opencode-session'] : null;
   const piSessionId = typeof values['pi-session'] === 'string' ? values['pi-session'] : null;
-  const planFilePath = typeof values.plan === 'string' ? values.plan : null;
   // `--completions` without a value parses as `true`; keep it as an empty shell
   // so the command can tell "no shell given" apart from "flag not used".
   const completionShell =
@@ -358,7 +396,8 @@ export const parseArguments = (args) => {
     values.agent === 'codex' ||
     values.agent === 'claude' ||
     values.agent === 'opencode' ||
-    values.agent === 'pi'
+    values.agent === 'pi' ||
+    values.agent === 'agy'
       ? values.agent
       : null;
   let pullRequestBranch = null;
@@ -377,10 +416,6 @@ export const parseArguments = (args) => {
 
   for (let index = 0; index < positionals.length; index += 1) {
     const arg = positionals[index];
-    if (planFilePath) {
-      requestedPath ??= arg;
-      continue;
-    }
     const parsedPullRequestUrl = parsePullRequestUrlArgument(arg);
     if (parsedPullRequestUrl) {
       providerSourceCount += 1;
@@ -431,9 +466,7 @@ export const parseArguments = (args) => {
     reviewPositionals.push(arg);
   }
 
-  const positionalInputs = planFilePath
-    ? { repositoryPath: requestedPath, sourceCandidates: [] }
-    : getReviewPositionals(reviewPositionals);
+  const positionalInputs = getReviewPositionals(reviewPositionals);
   requestedPath = positionalInputs.repositoryPath ?? null;
   sourceCandidate = positionalInputs.sourceCandidates[0] ?? null;
   rangeCandidate = sourceCandidate && parseRangeArgument(sourceCandidate) ? sourceCandidate : null;
@@ -444,10 +477,16 @@ export const parseArguments = (args) => {
     providerSourceCount,
   });
   const repositoryPath = resolve(requestedPath ?? process.cwd());
-  const range =
-    rangeCandidate && !isCommitRef(repositoryPath, rangeCandidate)
-      ? parseRangeArgument(rangeCandidate)
-      : null;
+  const parsedRange = rangeCandidate ? parseRangeArgument(rangeCandidate) : null;
+  const range = parsedRange && !isCommitRef(repositoryPath, rangeCandidate) ? parsedRange : null;
+  if (range && values.web === true) {
+    const { base, head, symmetric } = range;
+    if (!isCommitRef(repositoryPath, base) || !isCommitRef(repositoryPath, head)) {
+      throw new Error(
+        `Could not resolve range ${base}${symmetric ? '...' : '..'}${head}: both ends must be commits.`,
+      );
+    }
+  }
   if (rangeCandidate && !range) {
     commitRef = rangeCandidate;
   }
@@ -466,18 +505,27 @@ export const parseArguments = (args) => {
     }
   }
 
+  if (
+    values.remote !== undefined &&
+    (!values.remote || pullRequestNumber == null || pullRequestUrl)
+  ) {
+    throw new Error('Use --remote <name> with a numbered pull or merge request.');
+  }
+
   return {
+    ...(values.remote ? { remote: values.remote } : {}),
     ...(agentBackend ? { agentBackend } : {}),
+    ...(agySessionId ? { agySessionId } : {}),
     ...(claudeSessionId ? { claudeSessionId } : {}),
     ...(codexSessionId ? { codexSessionId } : {}),
     ...(opencodeSessionId ? { opencodeSessionId } : {}),
     ...(piSessionId ? { piSessionId } : {}),
-    ...(planFilePath ? { planFilePath: resolve(planFilePath) } : {}),
     ...(branchRef ? { branchRef } : {}),
     ...(range ? { range } : {}),
     commitRef,
     ...(completionShell === null ? {} : { completionShell }),
     help: values.help === true,
+    ...(values.inbox === true ? { inbox: true } : {}),
     ...(pullRequestBranch ? { pullRequestBranch } : {}),
     pullRequestNumber,
     ...(pullRequestProvider ? { pullRequestProvider } : {}),
@@ -486,7 +534,8 @@ export const parseArguments = (args) => {
     requestedPath: resolve(requestedPath ?? process.cwd()),
     ...(values.share === true ? { share: true } : {}),
     version: values.version === true,
-    walkthrough: values.walkthrough === true || (values.share === true && !planFilePath),
+    ...(values.web === true ? { web: true } : {}),
+    walkthrough: values.walkthrough === true || values.share === true,
     ...(values['walkthrough-guide'] === true ? { walkthroughGuide: true } : {}),
     ...(walkthroughContextPath ? { walkthroughContextPath: resolve(walkthroughContextPath) } : {}),
     ...(walkthroughFilePath ? { walkthroughFilePath: resolve(walkthroughFilePath) } : {}),

@@ -120,6 +120,7 @@
   background: var(--wt-toc-node-bg);
   border: 2px solid var(--wt-toc-rail);
   border-radius: 50%;
+  corner-shape: round;
   display: inline-flex;
   height: var(--wt-toc-node-size);
   justify-content: center;
@@ -139,13 +140,14 @@
 .wt-toc-node-pulse {
   background: var(--tree-selection-focus);
   border-radius: 50%;
+  corner-shape: round;
   height: 5px;
   width: 5px;
 }
 
 .wt-toc-main {
-  border-radius: 16px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-radius);
+  corner-shape: var(--nkzw-shape);
   margin: 4px;
   min-width: 0;
   overflow: hidden;
@@ -226,9 +228,9 @@
 .wt-toc-share-action {
   background: transparent;
   border: 0;
-  border-radius: 18px;
+  border-radius: calc(18px * var(--nkzw-radius-scale));
   color: inherit;
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   min-width: 0;
 }
@@ -272,8 +274,8 @@
 }
 .wt-narration-prose code {
   background: var(--inline-code-bg);
-  border-radius: 24px;
-  corner-shape: squircle;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
   font-family: var(--font-mono);
   font-size: 0.86em;
   padding: 2px 5px;
@@ -290,8 +292,8 @@
   padding: 24px 24px 32px;
 }
 .wt-importance {
-  border-radius: 32px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-panel-radius);
+  corner-shape: var(--nkzw-shape);
   display: inline-block;
   font: 800 10px/1 var(--font-sans);
   letter-spacing: 0.08em;
@@ -351,9 +353,9 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 8px;
+  border-radius: calc(8px * var(--nkzw-radius-scale));
   color: var(--muted);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   display: inline-flex;
   flex: none;
@@ -480,6 +482,7 @@
   background: var(--code-bg);
   border: 2px solid var(--file-border);
   border-radius: 50%;
+  corner-shape: round;
   color: var(--muted);
   cursor: pointer;
   display: inline-flex;
@@ -565,13 +568,7 @@
   box-shadow: inset 3px 0 0 var(--tree-selection-focus);
 }
 
-/* The whole order as one continuous scroll: each stop is a block (narration +
-   diff) stacked top-to-bottom, separated by a rule, with the scroll-focused stop
-   lightly accented so the reader can see where the arc's highlight comes from. */
 .wt-stop-block {
-  border-top: 1px solid var(--file-border);
-}
-.wt-stop-block:first-child {
   border-top: 0;
 }
 
@@ -592,8 +589,8 @@
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 12px;
-  corner-shape: squircle;
+  border-radius: calc(12px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
   display: flex;
   gap: 8px;
   height: 28px;
@@ -652,9 +649,9 @@
   align-self: center;
   background: var(--code-bg);
   border: 2px dashed color-mix(in srgb, var(--text) 26%, transparent);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   color: var(--muted);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   display: inline-flex;
   font: 700 12px/1 var(--font-mono);
@@ -718,6 +715,7 @@
   background: var(--viewed);
   border: 2px solid var(--viewed);
   border-radius: 50%;
+  corner-shape: round;
   color: #fff;
   display: inline-flex;
   flex: none;
@@ -750,9 +748,9 @@
 .wt-commit-bar-branch {
   align-items: center;
   background: color-mix(in srgb, var(--sidebar-ref) 13%, transparent);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   color: var(--sidebar-ref);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   display: inline-flex;
   flex: none;
   font: 600 11px/1 var(--font-mono);
@@ -801,9 +799,9 @@
 .wt-commit-subject-field {
   background: var(--code-bg);
   border: 1px solid var(--file-border);
-  border-radius: 32px;
+  border-radius: var(--nkzw-panel-radius);
   color: var(--text);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   display: block;
   font: 600 18px/1.3 var(--font-mono);
   letter-spacing: -0.2px;
@@ -844,11 +842,11 @@
 }
 .wt-commit-msg {
   background: var(--code-bg);
-  border-radius: 32px;
+  border-radius: var(--nkzw-panel-radius);
   box-shadow:
     0 0 0 1px var(--file-border),
     4px 12px 50px -40px rgb(0 0 0 / 0.7);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   overflow: clip;
 }
 .wt-commit-msg-head {
@@ -875,9 +873,9 @@
   align-items: center;
   background: color-mix(in srgb, var(--tree-selection-focus) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--tree-selection-focus) 32%, transparent);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   color: var(--tree-selection-focus);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   display: inline-flex;
   font: 600 12px/1 var(--font-sans);
@@ -897,23 +895,11 @@
   padding: 16px;
 }
 .wt-commit-msg-input {
-  background: transparent;
-  border: 0;
-  color: var(--text);
-  display: block;
-  field-sizing: content;
-  font: 13px/1.6 var(--font-mono);
-  margin: 0;
+  --markdown-editor-font: var(--font-mono);
+  --markdown-editor-font-size: 13px;
+  --markdown-editor-line-height: 1.6;
+  --markdown-editor-padding: 0;
   min-height: 132px;
-  outline: none;
-  padding: 0;
-  resize: vertical;
-  white-space: pre-wrap;
-  width: 100%;
-  word-break: break-word;
-}
-.wt-commit-msg-input::placeholder {
-  color: var(--muted);
 }
 .wt-commit-msg-foot {
   font: 12px/1.45 var(--font-sans);
@@ -960,11 +946,11 @@
 }
 .wt-commit-log {
   background: var(--code-bg);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   box-shadow:
     0 0 0 1px var(--file-border),
     4px 12px 50px -40px rgb(0 0 0 / 0.7);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   display: flex;
   flex-direction: column;
   margin: 8px 0 5px;
@@ -1008,6 +994,7 @@
   animation: wt-commit-log-pulse 1.1s ease-in-out infinite;
   background: var(--viewed);
   border-radius: 50%;
+  corner-shape: round;
   flex: none;
   height: 6px;
   width: 6px;
@@ -1036,8 +1023,8 @@
   align-items: center;
   background: color-mix(in srgb, var(--viewed) 8%, var(--code-bg));
   border: 1px solid color-mix(in srgb, var(--viewed) 26%, transparent);
-  border-radius: 32px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-panel-radius);
+  corner-shape: var(--nkzw-shape);
   display: flex;
   gap: 12px;
   margin-bottom: 16px;
@@ -1046,9 +1033,9 @@
 .wt-commit-recap-icon {
   align-items: center;
   background: color-mix(in srgb, var(--viewed) 16%, transparent);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   color: var(--viewed);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   display: inline-flex;
   flex: none;
   height: 30px;
@@ -1097,8 +1084,8 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 24px;
-  corner-shape: squircle;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   display: flex;
   gap: 8px;
@@ -1128,8 +1115,8 @@
   align-items: center;
   background: transparent;
   border: 0;
-  border-radius: 24px;
-  corner-shape: squircle;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
   cursor: pointer;
   display: grid;
   gap: 8px;
@@ -1150,16 +1137,6 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-}
-.wt-stage-file-path {
-  color: var(--text);
-  font: 12px/1.3 var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wt-stage-file-path .dir {
-  color: var(--muted);
 }
 .wt-stage-file.off .wt-stage-file-path {
   text-decoration: line-through;
@@ -1182,9 +1159,9 @@
   align-items: center;
   background: var(--code-bg);
   border: 1.5px solid rgb(127 127 127 / 0.42);
-  border-radius: 24px;
+  border-radius: calc(24px * var(--nkzw-radius-scale));
   color: var(--code-bg);
-  corner-shape: squircle;
+  corner-shape: var(--nkzw-shape);
   display: inline-flex;
   flex: none;
   height: 18px;
@@ -1212,8 +1189,8 @@
 
 /* ---- Change-type tag ----------------------------------------------------- */
 .wt-ctag {
-  border-radius: 32px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-panel-radius);
+  corner-shape: var(--nkzw-shape);
   font: 700 9px/1 var(--font-sans);
   letter-spacing: 0.03em;
   padding: 4px 6px;
@@ -1286,36 +1263,4 @@
 .wt-commit-foot-actions {
   display: flex;
   gap: 8px;
-}
-.codiff-button.wt-commit-btn {
-  background: var(--viewed);
-  border-color: color-mix(in srgb, var(--viewed) 46%, transparent);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0) inset,
-    0 10px 32px -24px rgb(0 0 0 / 0),
-    0 8px 20px -16px rgb(0 0 0 / 0),
-    0 10px 30px -16px color-mix(in srgb, var(--viewed) 90%, transparent);
-  color: #fff;
-}
-.codiff-button.wt-commit-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--viewed) 92%, #fff);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.2) inset,
-    0 10px 32px -24px rgb(0 0 0 / 0.92),
-    0 8px 20px -16px rgb(0 0 0 / 0.82),
-    0 10px 30px -16px color-mix(in srgb, var(--viewed) 90%, transparent);
-  transform: scale(1.05);
-}
-.codiff-button.wt-commit-btn:active:not(:disabled) {
-  transform: scale(0.95);
-}
-.codiff-button.wt-commit-btn:disabled {
-  background: var(--hover-wash);
-  border-color: rgb(127 127 127 / 0.18);
-  box-shadow: none;
-  color: var(--muted);
-}
-.wt-commit-btn .lc {
-  color: #fff;
-  font: inherit;
 }

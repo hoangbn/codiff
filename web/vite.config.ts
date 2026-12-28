@@ -19,6 +19,8 @@ export default defineConfig({
     void_worker: {
       optimizeDeps: {
         exclude: ['@nkzw/fate/server', '@nkzw/fate/server/drizzle', 'void-fate/server'],
+        // The SSR renderer and FateClient must share the same React instance.
+        include: ['react-fate'],
       },
     },
   },
@@ -33,10 +35,7 @@ export default defineConfig({
       apply: 'build',
       buildApp: {
         handler: (builder) =>
-          optimizeBuild(
-            resolve(builder.config.root, 'dist'),
-            builder.environments.client.config.build.assetsDir,
-          ),
+          optimizeBuild(builder.config.root, builder.environments.client.config.build.assetsDir),
         order: 'post',
       },
       enforce: 'post',
