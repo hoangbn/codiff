@@ -21,8 +21,8 @@ const execFileAsync = promisify(execFile);
  * @typedef {import('../../core/types.ts').SubmitPullRequestReviewRequest} SubmitPullRequestReviewRequest
  * @typedef {'staged' | 'unstaged'} WorkingTreeSectionKind
  * @typedef {{cacheKey: string; contents: string; name: string}} TextFile
- * @typedef {{reason: string; canLoad?: boolean; fileCount?: number; fingerprint?: string; limit?: number; loadState?: DiffSection['loadState']; size?: number}} DiffSummary
- * @typedef {{available?: boolean; binary: boolean; file?: TextFile; fingerprint?: string; loadState?: DiffSection['loadState']; summary?: DiffSummary}} FileContentResult
+ * @typedef {{reason: string; canLoad?: boolean; fileCount?: number; fingerprint?: string; limit?: number; size?: number}} DiffSummary
+ * @typedef {{available?: boolean; binary: boolean; file?: TextFile; fingerprint?: string; loadState?: DiffSection['loadState']; object?: string; summary?: DiffSummary}} FileContentResult
  * @typedef {{
  *   conflictStage?: 1 | 2 | 3;
  *   directory?: boolean;
@@ -811,7 +811,7 @@ const getWorkingTreeContents = async (repoRoot, item, kind, options = {}) => {
     const newFile = item.summary
       ? {
           binary: false,
-          loadState: item.summary.loadState,
+          loadState: 'directory',
           summary: item.summary,
         }
       : item.directory

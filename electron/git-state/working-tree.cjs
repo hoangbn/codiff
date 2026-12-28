@@ -172,7 +172,6 @@ const listUntrackedItems = async (repoRoot) => {
       summary: createSummary(`${omitted} untracked files are not shown.`, {
         canLoad: false,
         fileCount: omitted,
-        loadState: 'directory',
       }),
       unstaged: true,
       untracked: true,

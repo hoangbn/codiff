@@ -103,3 +103,24 @@ test('reviews write no refs, objects or index changes to the source repository',
     expect((await git(repo, ['rev-list', '--all'])).trim().split('\n')).toHaveLength(2);
   });
 });
+
+test('the untracked-file placeholder exports only public summary fields', async () => {
+  await withRepo(async (repo) => {
+    await commitAllEmpty(repo);
+    await Promise.all(
+      Array.from({ length: 1002 }, (_, index) => writeRepoFile(repo, `new/${index}.txt`, 'new\n')),
+    );
+    for (const type of ['working-tree', 'branch-working-tree'] as const) {
+      const state = await readRepositoryState(repo, { ref: 'HEAD', type });
+      const placeholder = state.files.find(({ path }) => path.includes('not shown'))!;
+      expect(placeholder.sections[0].loadState).toBe('directory');
+      expect(placeholder.sections[0].summary).toEqual({
+        canLoad: false,
+        fileCount: 2,
+        reason: '2 untracked files are not shown.',
+      });
+    }
+  });
+}, 30_000);
+
+const commitAllEmpty = (repo: string) => git(repo, ['commit', '-q', '--allow-empty', '-m', 'base']);
