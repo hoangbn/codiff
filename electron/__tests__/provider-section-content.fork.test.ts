@@ -510,6 +510,23 @@ for (const provider of ['github', 'gitlab'] as const) {
     });
   });
 
+  test(`${provider} never treats a movable name as the reviewed commit`, async () => {
+    await withProvider(provider, async ({ repo, source, reader, updateResponses }) => {
+      // The clone's own HEAD resolves, so reading it would show local files as the review.
+      await git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']);
+      const metadata =
+        provider === 'github'
+          ? { base: { ref: 'main', sha: source.baseSha }, head: { sha: 'HEAD' } }
+          : { target_branch: 'main', sha: 'HEAD', diff_refs: { base_sha: source.baseSha } };
+      await updateResponses({ metadata });
+      const { baseSha: _base, headSha: _head, ...unpinned } = source;
+      await expect(reader(repo, unpinned, 'after.txt')).rejects.toThrow('Expected a commit ID.');
+      const state = await readRepositoryState(repo, unpinned);
+      expect(state.files.length).toBeGreaterThan(0);
+      expect(state.files.every((file) => !file.sections[0].newFile)).toBe(true);
+    });
+  });
+
   test(`${provider} loads nested POSIX provider paths`, async () => {
     await withProvider(provider, async ({ repo, source, reader }) => {
       const section = await reader(repo, source, 'src/nested.txt', { force: true });

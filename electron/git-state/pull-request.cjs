@@ -21,6 +21,7 @@ const {
 } = require('./common.cjs');
 const { readGitFiles } = require('./git-files.cjs');
 const {
+  areCommitIds,
   assertProviderSnapshot,
   githubFilesSchema,
   githubMetadataSchema,
@@ -852,6 +853,9 @@ const resolvePullRequestContentRefs = async (repoRoot, pullRequest, metadata, se
   const baseRef = `refs/codiff/pull-requests/${pullRequest.number}/base`;
   const headSha = metadata.head?.sha;
   const baseSha = metadata.base?.sha;
+  if (!areCommitIds([headSha, baseSha])) {
+    return null;
+  }
   // Other PRs, a regular fetch or an earlier review may have already
   // supplied both immutable commits without creating our private refs.
   if (headSha && baseSha && /^[0-9a-f]{40}$/i.test(headSha) && /^[0-9a-f]{40}$/i.test(baseSha)) {

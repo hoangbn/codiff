@@ -5,6 +5,8 @@ const { validateRepositoryPath } = require('./common.cjs');
 
 // Revisions are passed to Git, so one must never read as an option.
 const shaSchema = z.string().regex(/^[^-\s]\S*$/);
+const commitIdPattern = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
+const commitIdSchema = z.string().regex(commitIdPattern, 'Expected a commit ID.');
 const pathSchema = z.string().refine((path) => {
   try {
     return validateRepositoryPath(path) === path;
@@ -85,14 +87,20 @@ const gitlabDiffsSchema = z.array(
     renamed_file: z.boolean().optional(),
   }),
 );
+// A name such as `HEAD` can move, so only commit ids can pin a snapshot.
 const snapshotSchema = z.object({
-  baseSha: shaSchema.optional(),
-  headSha: shaSchema.optional(),
+  baseSha: commitIdSchema.optional(),
+  headSha: commitIdSchema.optional(),
 });
+
+/** @param {ReadonlyArray<string | undefined>} revisions */
+const areCommitIds = (revisions) =>
+  revisions.every((revision) => !revision || commitIdPattern.test(revision));
 
 /** @param {{baseSha?: string; headSha?: string}} requested @param {{baseSha?: string; headSha?: string}} current @param {string} provider */
 const assertProviderSnapshot = (requested, current, provider) => {
   const snapshot = snapshotSchema.parse(requested);
+  snapshotSchema.parse(current);
   if (
     (snapshot.headSha && snapshot.headSha !== current.headSha) ||
     (snapshot.baseSha && snapshot.baseSha !== current.baseSha)
@@ -102,6 +110,7 @@ const assertProviderSnapshot = (requested, current, provider) => {
 };
 
 module.exports = {
+  areCommitIds,
   assertProviderSnapshot,
   githubFilesSchema,
   githubMetadataSchema,

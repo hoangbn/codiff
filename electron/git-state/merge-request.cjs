@@ -21,6 +21,7 @@ const {
   readProviderSectionContent,
 } = require('./pull-request.cjs');
 const {
+  areCommitIds,
   assertProviderSnapshot,
   gitlabDiffsSchema,
   gitlabMetadataSchema,
@@ -388,6 +389,9 @@ const fetchMergeRequestRefs = (repoRoot, remote, mergeRequest, metadata) =>
 
 /** @param {string} repoRoot @param {any} mergeRequest @param {any} metadata */
 const resolveMergeRequestContentRefs = async (repoRoot, mergeRequest, metadata) => {
+  if (!areCommitIds([metadata.sha, metadata.diff_refs?.base_sha])) {
+    return null;
+  }
   const head = `refs/codiff/merge-requests/${mergeRequest.number}/head`;
   const base = `refs/codiff/merge-requests/${mergeRequest.number}/base`;
   let localHead = (
